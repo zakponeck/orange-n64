@@ -1,0 +1,11 @@
+Orange N64
+Hecho por zakponeck
+vargvikernes05@gmail.com
+
+Nucleo de emulacion: Mupen64Plus (version libretro mupen64plus-next)
+con GLideN64, licencia GPL-2.0 o posterior.
+Fuente: https://github.com/libretro/mupen64plus-libretro-nx
+Texto completo: LICENSE-Mupen64Plus.txt
+
+Sin juegos ni BIOS incluidos: importa tus propios archivos
+.z64/.n64/.v64. Proyecto sin afiliacion con Nintendo.

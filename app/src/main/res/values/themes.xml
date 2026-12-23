@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Diseño propio Orange: diálogos redondeados oscuros, no el cuadro de sistema.
+         v1.5.2: filas y botones de diálogo con mínimo táctil de 48dp. -->
+    <style name="OrangeDialogButton" parent="@android:style/Widget.Material.Button.Borderless.Colored">
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:textColor">#FF9A3D</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:paddingLeft">16dp</item>
+        <item name="android:paddingRight">16dp</item>
+    </style>
+    <style name="OrangeDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
+        <item name="android:colorAccent">#FF7A1A</item>
+        <item name="android:textColorPrimary">#FFFFFF</item>
+        <item name="android:textColorSecondary">#A59FBC</item>
+        <item name="android:listPreferredItemHeight">52dp</item>
+        <item name="android:listPreferredItemHeightSmall">48dp</item>
+        <item name="android:listPreferredItemHeightLarge">56dp</item>
+        <item name="android:buttonBarButtonStyle">@style/OrangeDialogButton</item>
+        <item name="android:windowMinWidthMajor">82%</item>
+        <item name="android:windowMinWidthMinor">72%</item>
+    </style>
+    <style name="OrangeTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:alertDialogTheme">@style/OrangeDialog</item>
+        <item name="android:colorAccent">#FF7A1A</item>
+        <item name="android:windowBackground">#121118</item>
+        <item name="android:navigationBarColor">#121118</item>
+        <item name="android:statusBarColor">#121118</item>
+    </style>
+</resources>
