@@ -1,15 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.zakponeck.orangen64" android:versionCode="1" android:versionName="1.0.0">
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.INTERNET" />
+    package="com.zakponeck.orangen64" android:versionCode="2" android:versionName="1.1.0">
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <application android:label="Orange N64" android:icon="@drawable/ic_launcher"
-        android:allowBackup="true" android:hardwareAccelerated="true"
+        android:allowBackup="false" android:hardwareAccelerated="true"
         android:banner="@drawable/ic_launcher" android:resizeableActivity="true"
         android:theme="@style/OrangeTheme">
         <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"

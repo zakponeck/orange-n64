@@ -80,7 +80,7 @@ static void core_log(unsigned level, const char* fmt, ...) {
     __android_log_print(level >= 3 ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, "Mupen64Plus", "%s", buf);
 }
 static bool rumble_cb(unsigned port, unsigned effect, uint16_t strength) {
-    (void)port; (void)effect; (void)strength; return true;
+    (void)port; (void)effect; (void)strength; return false; // sin vibracion: no fingir soporte
 }
 static uintptr_t fb_cb(void);
 static void* proc_cb(const char* sym) {
@@ -184,11 +184,18 @@ static int16_t state_cb(unsigned port, unsigned device, unsigned index, unsigned
 
 // ---------- EGL / presentacion ----------
 static ANativeWindow* window = NULL;
+static ANativeWindow* pending_window = NULL;
+static volatile int window_change = 0;
+static pthread_mutex_t window_lock = PTHREAD_MUTEX_INITIALIZER;
 static EGLDisplay display = EGL_NO_DISPLAY;
 static EGLContext context = EGL_NO_CONTEXT;
 static EGLSurface surface = EGL_NO_SURFACE;
+static EGLSurface pbuffer = EGL_NO_SURFACE;
+static EGLConfig egl_cfg = NULL;
+static EGLint egl_fmt = 0;
 static GLuint fbo = 0, fbo_tex = 0, fbo_depth = 0;
 static GLuint quad_prog = 0;
+static GLint quad_tex_loc = -1;
 static int win_w = 0, win_h = 0;
 
 static uintptr_t fb_cb(void) { return (uintptr_t)fbo; }
@@ -209,7 +216,7 @@ static GLuint make_shader(GLenum type, const char* src) {
 static int egl_init(void) {
     display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (!eglInitialize(display, NULL, NULL)) return 0;
-    EGLint cfg_attrs[] = { EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+    EGLint cfg_attrs[] = { EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
         EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8, EGL_NONE };
     EGLConfig cfg; EGLint n = 0;
@@ -217,14 +224,20 @@ static int egl_init(void) {
         cfg_attrs[13] = 16; cfg_attrs[15] = 0;
         if (!eglChooseConfig(display, cfg_attrs, &cfg, 1, &n) || !n) return 0;
     }
-    EGLint fmt; eglGetConfigAttrib(display, cfg, EGL_NATIVE_VISUAL_ID, &fmt);
-    ANativeWindow_setBuffersGeometry(window, 0, 0, fmt);
+    egl_cfg = cfg;
+    eglGetConfigAttrib(display, cfg, EGL_NATIVE_VISUAL_ID, &egl_fmt);
+    ANativeWindow_setBuffersGeometry(window, 0, 0, egl_fmt);
     EGLint ctx_attrs[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE };
     context = eglCreateContext(display, cfg, EGL_NO_CONTEXT, ctx_attrs);
     if (context == EGL_NO_CONTEXT) return 0;
     surface = eglCreateWindowSurface(display, cfg, window, NULL);
     if (surface == EGL_NO_SURFACE) return 0;
     if (!eglMakeCurrent(display, surface, surface, context)) return 0;
+    eglSwapInterval(display, 0); // el ritmo lo marca nuestro reloj, no el vsync
+    {   // superficie minima para seguir dibujando en el FBO sin ventana (inicio/recientes)
+        EGLint pb_attrs[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
+        pbuffer = eglCreatePbufferSurface(display, cfg, pb_attrs);
+    }
     eglQuerySurface(display, surface, EGL_WIDTH, &win_w);
     eglQuerySurface(display, surface, EGL_HEIGHT, &win_h);
     LOGI("EGL %dx%d GL %s", win_w, win_h, glGetString(GL_VERSION));
@@ -249,10 +262,12 @@ static int egl_init(void) {
     GLuint vs = make_shader(GL_VERTEX_SHADER, VS), fs = make_shader(GL_FRAGMENT_SHADER, FS);
     quad_prog = glCreateProgram(); glAttachShader(quad_prog, vs); glAttachShader(quad_prog, fs);
     glLinkProgram(quad_prog);
+    quad_tex_loc = glGetUniformLocation(quad_prog, "t");
+    glDeleteShader(vs); glDeleteShader(fs);
     return 1;
 }
 static void present(void) {
-    if (!window) return;
+    if (!window || surface == EGL_NO_SURFACE) return;
     eglQuerySurface(display, surface, EGL_WIDTH, &win_w);
     eglQuerySurface(display, surface, EGL_HEIGHT, &win_h);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -265,23 +280,53 @@ static void present(void) {
     glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST);
     glUseProgram(quad_prog);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, fbo_tex);
-    glUniform1i(glGetUniformLocation(quad_prog, "t"), 0);
+    glUniform1i(quad_tex_loc, 0);
     static const float quad[] = { -1,-1, 1,-1, -1,1, 1,1 };
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glDisableVertexAttribArray(0);
-    eglSwapBuffers(display, surface);
+    if (!eglSwapBuffers(display, surface)) {
+        // Ventana muerta (la destruyo Android): pasar al pbuffer hasta que llegue otra.
+        LOGE("eglSwapBuffers fallo %x, desacoplando ventana", eglGetError());
+        eglDestroySurface(display, surface); surface = EGL_NO_SURFACE;
+        if (pbuffer != EGL_NO_SURFACE) eglMakeCurrent(display, pbuffer, pbuffer, context);
+    }
+}
+// Acopla/desacopla la ventana en el hilo del emulador (dueno del contexto EGL).
+static void process_window_change(void) {
+    if (!window_change) return;
+    pthread_mutex_lock(&window_lock);
+    ANativeWindow* next = pending_window; pending_window = NULL; window_change = 0;
+    pthread_mutex_unlock(&window_lock);
+    if (surface != EGL_NO_SURFACE) { eglDestroySurface(display, surface); surface = EGL_NO_SURFACE; }
+    if (window) { ANativeWindow_release(window); window = NULL; }
+    window = next;
+    if (window) {
+        ANativeWindow_setBuffersGeometry(window, 0, 0, egl_fmt);
+        surface = eglCreateWindowSurface(display, egl_cfg, window, NULL);
+        if (surface != EGL_NO_SURFACE && eglMakeCurrent(display, surface, surface, context)) {
+            eglSwapInterval(display, 0);
+            eglQuerySurface(display, surface, EGL_WIDTH, &win_w);
+            eglQuerySurface(display, surface, EGL_HEIGHT, &win_h);
+            return;
+        }
+        LOGE("no se pudo crear la superficie EGL %x", eglGetError());
+        if (surface != EGL_NO_SURFACE) { eglDestroySurface(display, surface); surface = EGL_NO_SURFACE; }
+    }
+    if (pbuffer != EGL_NO_SURFACE) eglMakeCurrent(display, pbuffer, pbuffer, context);
 }
 static void egl_shutdown(void) {
     if (display != EGL_NO_DISPLAY) {
         eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (surface != EGL_NO_SURFACE) eglDestroySurface(display, surface);
+        if (pbuffer != EGL_NO_SURFACE) eglDestroySurface(display, pbuffer);
         if (context != EGL_NO_CONTEXT) eglDestroyContext(display, context);
         eglTerminate(display);
     }
     display = EGL_NO_DISPLAY; context = EGL_NO_CONTEXT; surface = EGL_NO_SURFACE;
-    fbo = fbo_tex = fbo_depth = quad_prog = 0;
+    pbuffer = EGL_NO_SURFACE; egl_cfg = NULL;
+    fbo = fbo_tex = fbo_depth = quad_prog = 0; quad_tex_loc = -1;
 }
 
 // ---------- hilo emulador ----------
@@ -290,6 +335,7 @@ static volatile int emu_running = 0, emu_paused = 0, emu_loaded = 0, emu_failed 
 static volatile int cmd_reset = 0;
 static pthread_mutex_t state_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t* pending_state = NULL; static size_t pending_state_size = 0;
+static volatile int pending_done = 1, pending_result = 0;
 static uint8_t* captured_state = NULL; static size_t captured_state_size = 0;
 static volatile int capture_request = 0;
 
@@ -314,8 +360,9 @@ static void* emu_main(void* arg) {
     FILE* f = fopen(rom_path, "rb");
     if (!f) { emu_failed = 1; R.deinit(); dlclose(handle); handle = NULL; egl_shutdown(); return NULL; }
     fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
-    uint8_t* rom = malloc(len > 0 ? len : 1);
-    if (len <= 0 || fread(rom, 1, len, f) != (size_t)len) { fclose(f); free(rom); emu_failed = 1; R.deinit(); dlclose(handle); handle = NULL; egl_shutdown(); return NULL; }
+    if (len <= 0 || len > 128L * 1024 * 1024) { fclose(f); emu_failed = 1; R.deinit(); dlclose(handle); handle = NULL; egl_shutdown(); return NULL; }
+    uint8_t* rom = malloc((size_t)len);
+    if (!rom || fread(rom, 1, len, f) != (size_t)len) { fclose(f); free(rom); emu_failed = 1; R.deinit(); dlclose(handle); handle = NULL; egl_shutdown(); return NULL; }
     fclose(f);
     struct retro_game_info info = { rom_path, rom, (size_t)len, NULL };
     bool ok = R.load_game(&info);
@@ -332,17 +379,26 @@ static void* emu_main(void* arg) {
     emu_loaded = 1;
     struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
     while (emu_running) {
-        if (emu_paused) { usleep(30000); clock_gettime(CLOCK_MONOTONIC, &next); continue; }
-        if (cmd_reset) { cmd_reset = 0; R.reset(); }
+        process_window_change();
+        // Guardar/cargar estado funciona tambien en pausa (menu abierto).
         pthread_mutex_lock(&state_lock);
-        if (pending_state) { R.unserialize(pending_state, pending_state_size); free(pending_state); pending_state = NULL; }
+        if (pending_state) {
+            pending_result = R.unserialize(pending_state, pending_state_size) ? 1 : 0;
+            free(pending_state); pending_state = NULL; pending_done = 1;
+        }
         if (capture_request) {
             capture_request = 0;
             size_t sz = R.serialize_size();
             free(captured_state); captured_state = NULL; captured_state_size = 0;
-            if (sz) { captured_state = malloc(sz); if (captured_state && R.serialize(captured_state, sz)) captured_state_size = sz; }
+            if (sz && sz <= 64u * 1024 * 1024) {
+                captured_state = malloc(sz);
+                if (captured_state && R.serialize(captured_state, sz)) captured_state_size = sz;
+                else { free(captured_state); captured_state = NULL; }
+            }
         }
         pthread_mutex_unlock(&state_lock);
+        if (emu_paused) { usleep(30000); clock_gettime(CLOCK_MONOTONIC, &next); continue; }
+        if (cmd_reset) { cmd_reset = 0; R.reset(); }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         R.run();
         present();
@@ -353,7 +409,7 @@ static void* emu_main(void* arg) {
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
         long diff = (next.tv_sec - now.tv_sec) * 1000000000L + (next.tv_nsec - now.tv_nsec);
         if (diff > 0) { struct timespec sl = { diff / 1000000000L, diff % 1000000000L }; nanosleep(&sl, NULL); }
-        else if (diff < -200000000L) next = now;
+        else if (diff < -frame_ns) next = now; // tiron: no recuperar con rafaga rapida
     }
     if (hw_set && hw.context_destroy) hw.context_destroy();
     R.unload_game(); R.deinit(); dlclose(handle); handle = NULL;
@@ -381,6 +437,16 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangen64_Native_start(
     window = ANativeWindow_fromSurface(env, surf);
     if (!window) return JNI_FALSE;
     memset((void*)buttons, 0, sizeof(buttons)); analog_x = analog_y = 0;
+    sample_rate = 44100; fps_target = 60.0; cmd_reset = 0; capture_request = 0;
+    pthread_mutex_lock(&audio_lock); audio_head = audio_tail = 0; pthread_mutex_unlock(&audio_lock);
+    pthread_mutex_lock(&state_lock);
+    free(pending_state); pending_state = NULL; pending_done = 1; pending_result = 0;
+    free(captured_state); captured_state = NULL; captured_state_size = 0;
+    pthread_mutex_unlock(&state_lock);
+    pthread_mutex_lock(&window_lock);
+    if (pending_window) { ANativeWindow_release(pending_window); pending_window = NULL; }
+    window_change = 0;
+    pthread_mutex_unlock(&window_lock);
     emu_failed = 0; emu_loaded = 0; emu_paused = 0; emu_running = 1; hw_set = 0;
     pthread_create(&emu_thread, NULL, emu_main, NULL);
     return JNI_TRUE;
@@ -391,6 +457,36 @@ JNIEXPORT void JNICALL Java_com_zakponeck_orangen64_Native_stop(JNIEnv* env, jcl
     emu_running = 0; emu_paused = 0;
     pthread_join(emu_thread, NULL);
     if (window) { ANativeWindow_release(window); window = NULL; }
+    pthread_mutex_lock(&window_lock);
+    if (pending_window) { ANativeWindow_release(pending_window); pending_window = NULL; }
+    window_change = 0;
+    pthread_mutex_unlock(&window_lock);
+    pthread_mutex_lock(&state_lock);
+    free(pending_state); pending_state = NULL; pending_done = 1;
+    free(captured_state); captured_state = NULL; captured_state_size = 0;
+    capture_request = 0; cmd_reset = 0;
+    pthread_mutex_unlock(&state_lock);
+    memset((void*)buttons, 0, sizeof(buttons)); analog_x = analog_y = 0;
+}
+JNIEXPORT void JNICALL Java_com_zakponeck_orangen64_Native_attachSurface(JNIEnv* env, jclass cls, jobject surf) {
+    (void)cls;
+    ANativeWindow* w = ANativeWindow_fromSurface(env, surf);
+    if (!w) return;
+    pthread_mutex_lock(&window_lock);
+    if (pending_window) ANativeWindow_release(pending_window);
+    pending_window = w; window_change = 1;
+    pthread_mutex_unlock(&window_lock);
+}
+JNIEXPORT void JNICALL Java_com_zakponeck_orangen64_Native_detachSurface(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&window_lock);
+    if (pending_window) { ANativeWindow_release(pending_window); pending_window = NULL; }
+    window_change = 1;
+    pthread_mutex_unlock(&window_lock);
+}
+JNIEXPORT void JNICALL Java_com_zakponeck_orangen64_Native_clearInput(JNIEnv* env, jclass cls) {
+    (void)env; (void)cls;
+    memset((void*)buttons, 0, sizeof(buttons)); analog_x = analog_y = 0;
 }
 JNIEXPORT void JNICALL Java_com_zakponeck_orangen64_Native_setPaused(JNIEnv* env, jclass cls, jboolean p) {
     (void)env; (void)cls; emu_paused = p ? 1 : 0;
@@ -405,7 +501,7 @@ JNIEXPORT jint JNICALL Java_com_zakponeck_orangen64_Native_sampleRate(JNIEnv* en
 }
 JNIEXPORT jint JNICALL Java_com_zakponeck_orangen64_Native_drainAudio(JNIEnv* env, jclass cls, jshortArray out) {
     (void)cls;
-    jsize cap = (*env)->GetArrayLength(env, out);
+    jsize cap = (*env)->GetArrayLength(env, out) & ~1;
     int16_t tmp[8192]; int n = 0;
     pthread_mutex_lock(&audio_lock);
     while (audio_tail != audio_head && n < cap && n < 8192) {
@@ -429,13 +525,21 @@ JNIEXPORT void JNICALL Java_com_zakponeck_orangen64_Native_reset(JNIEnv* env, jc
 }
 JNIEXPORT jbyteArray JNICALL Java_com_zakponeck_orangen64_Native_serialize(JNIEnv* env, jclass cls) {
     (void)cls; if (!emu_loaded) return NULL;
-    pthread_mutex_lock(&state_lock); capture_request = 1; pthread_mutex_unlock(&state_lock);
-    for (int i = 0; i < 200; i++) {
+    pthread_mutex_lock(&state_lock);
+    free(captured_state); captured_state = NULL; captured_state_size = 0;
+    capture_request = 1;
+    pthread_mutex_unlock(&state_lock);
+    int done = 0;
+    for (int i = 0; i < 300 && emu_running; i++) {
         usleep(10000);
         pthread_mutex_lock(&state_lock);
-        int done = !capture_request;
+        done = !capture_request;
         pthread_mutex_unlock(&state_lock);
         if (done) break;
+    }
+    if (!done) {
+        pthread_mutex_lock(&state_lock); capture_request = 0; pthread_mutex_unlock(&state_lock);
+        return NULL;
     }
     pthread_mutex_lock(&state_lock);
     jbyteArray out = NULL;
@@ -449,10 +553,20 @@ JNIEXPORT jbyteArray JNICALL Java_com_zakponeck_orangen64_Native_serialize(JNIEn
 JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangen64_Native_unserialize(JNIEnv* env, jclass cls, jbyteArray data) {
     (void)cls; if (!emu_loaded || !data) return JNI_FALSE;
     jsize size = (*env)->GetArrayLength(env, data);
+    if (size <= 0 || size > 64 * 1024 * 1024) return JNI_FALSE;
     uint8_t* buf = malloc(size); if (!buf) return JNI_FALSE;
     (*env)->GetByteArrayRegion(env, data, 0, size, (jbyte*)buf);
     pthread_mutex_lock(&state_lock);
     free(pending_state); pending_state = buf; pending_state_size = size;
+    pending_done = 0; pending_result = 0;
     pthread_mutex_unlock(&state_lock);
-    return JNI_TRUE;
+    for (int i = 0; i < 300 && emu_running; i++) {
+        usleep(10000);
+        if (pending_done) return pending_result ? JNI_TRUE : JNI_FALSE;
+    }
+    pthread_mutex_lock(&state_lock);
+    if (pending_state == buf) { free(pending_state); pending_state = NULL; }
+    pending_done = 1;
+    pthread_mutex_unlock(&state_lock);
+    return JNI_FALSE;
 }

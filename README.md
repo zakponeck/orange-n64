@@ -6,6 +6,7 @@ Emulador de Nintendo 64 para Android, del proyecto Orange de **zakponeck**
 - Biblioteca Orange con búsqueda, favoritos, recientes y Continuar.
 - Importa tus propios juegos `.z64`, `.n64` o `.v64` (varios a la vez).
 - Stick analógico táctil, cruceta, A/B, botones C amarillos, Z, L, R y START.
+  También mando físico Bluetooth/USB (stick, cruceta, A/B, C con X/Y, L/R, Z con gatillos).
 - Menú en partida con **↺ Reiniciar juego** visible y confirmación,
   10 estados guardables y salida.
 - Resolución interna 320x240, 640x480 o 960x720 (Ajustes).
@@ -36,3 +37,17 @@ export ANDROID_NDK_HOME=/ruta/al/ndk-r26
 
 Compilador para GitHub Actions en `docs/build.yml` (copiar a `.github/workflows/build.yml` en la web de GitHub):
 Actions → «Compilar Orange N64» → Run workflow.
+
+## v1.1.0
+
+- Ir a inicio/recientes ya no reinicia el juego: la ventana se desacopla y se
+  vuelve a acoplar al regresar.
+- Botones multitáctiles por dedo (no se quedan pegados), stick con zona muerta
+  y limpieza de controles al pausar/abrir el menú.
+- El audio se pausa con el juego y se cierra limpio al salir.
+- Guardar/cargar estado confirma el resultado real del núcleo, escribe de forma
+  atómica y funciona con el juego en pausa.
+- Importar valida la cabecera N64, no sobrescribe juegos ya importados
+  (crea «nombre (2)») y descarta copias incompletas; tope 128 MB.
+- Ritmo de fotogramas sin ráfagas tras tirones; sin permisos de internet ni
+  vibración (no se usaban).

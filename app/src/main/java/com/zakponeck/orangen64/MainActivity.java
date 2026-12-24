@@ -20,6 +20,8 @@ public class MainActivity extends Activity {
     EditText search;
     String filter = "todos";
     SharedPreferences prefs;
+    final List<Button> sideButtons = new ArrayList<>();
+    final List<String[]> sideLabels = new ArrayList<>();
 
     File gamesDir() { File d = new File(getFilesDir(), "games"); d.mkdirs(); return d; }
 
@@ -60,20 +62,33 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setBackgroundColor(0xFF1E0E04);
         bar.setPadding(dp(10), dp(16), dp(10), dp(16));
+        // En vertical la barra se queda en iconos para no robar ancho a la lista.
         bar.addView(tv("🍊", 30, TEXT, true));
-        bar.addView(sideBtn("🎮 Juegos", v -> { filter = "todos"; refresh(); }));
-        bar.addView(sideBtn("⭐ Favoritos", v -> { filter = "fav"; refresh(); }));
-        bar.addView(sideBtn("🕘 Recientes", v -> { filter = "rec"; refresh(); }));
-        bar.addView(sideBtn("➕ Importar", v -> pickGames()));
-        bar.addView(sideBtn("⚙️ Ajustes", v -> settings()));
-        bar.addView(sideBtn("ℹ️ Créditos", v -> credits()));
+        bar.addView(sideBtn("🎮", "🎮 Juegos", v -> { filter = "todos"; refresh(); }));
+        bar.addView(sideBtn("⭐", "⭐ Favoritos", v -> { filter = "fav"; refresh(); }));
+        bar.addView(sideBtn("🕘", "🕘 Recientes", v -> { filter = "rec"; refresh(); }));
+        bar.addView(sideBtn("➕", "➕ Importar", v -> pickGames()));
+        bar.addView(sideBtn("⚙️", "⚙️ Ajustes", v -> settings()));
+        bar.addView(sideBtn("ℹ️", "ℹ️ Créditos", v -> credits()));
+        applySidebarLabels();
         return bar;
     }
-    Button sideBtn(String t, View.OnClickListener l) {
-        Button b = new Button(this); b.setText(t); b.setTextColor(TEXT); b.setAllCaps(false);
+    Button sideBtn(String icon, String full, View.OnClickListener l) {
+        Button b = new Button(this); b.setTextColor(TEXT); b.setAllCaps(false);
         b.setBackground(round(0xFF2A1507, 12)); b.setOnClickListener(l);
         b.setLayoutParams(lp(-1, -2, 0, 10, 0, 0));
+        sideButtons.add(b); sideLabels.add(new String[]{icon, full});
         return b;
+    }
+    void applySidebarLabels() {
+        boolean portrait = getResources().getConfiguration().orientation
+            == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+        for (int i = 0; i < sideButtons.size(); i++)
+            sideButtons.get(i).setText(sideLabels.get(i)[portrait ? 0 : 1]);
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        applySidebarLabels(); refresh();
     }
 
     void refresh() {
@@ -136,7 +151,20 @@ public class MainActivity extends Activity {
                 if (w == 0) play(f);
                 else new AlertDialog.Builder(this).setTitle("¿Eliminar?")
                     .setMessage("Se borra la copia importada de " + pretty(f) + ". Tus estados se conservan.")
-                    .setPositiveButton("Eliminar", (d2, w2) -> { f.delete(); refresh(); })
+                    .setPositiveButton("Eliminar", (d2, w2) -> {
+                        boolean gone = f.delete();
+                        if (gone) {
+                            SharedPreferences.Editor e = prefs.edit();
+                            if (f.getName().equals(prefs.getString("last", null))) e.remove("last");
+                            e.remove("played_" + f.getName());
+                            Set<String> favs = new HashSet<>(prefs.getStringSet("favs", new HashSet<>()));
+                            if (favs.remove(f.getName())) e.putStringSet("favs", favs);
+                            e.apply();
+                        }
+                        Toast.makeText(this, gone ? "Eliminado de la biblioteca" : "No se pudo eliminar",
+                            Toast.LENGTH_SHORT).show();
+                        refresh();
+                    })
                     .setNegativeButton("Cancelar", null).show();
             }).show();
     }
@@ -167,20 +195,67 @@ public class MainActivity extends Activity {
             int ok = 0, bad = 0;
             for (Uri u : uris) {
                 String name = displayName(u);
-                if (name == null || !isRom(name)) { bad++; continue; }
+                if (name == null || !isImportable(name)) { bad++; continue; }
+                // Solo el nombre base: un proveedor no puede escribir fuera de la biblioteca.
+                name = new File(name).getName().replaceAll("[\\/:*?\"<>|]", "_");
+                if (!isImportable(name)) { bad++; continue; }
+                File target = uniqueFile(name);
+                File tmp = new File(gamesDir(), ".import-" + System.nanoTime() + ".tmp");
+                boolean done = false;
                 try (InputStream in = getContentResolver().openInputStream(u);
-                     OutputStream out = new FileOutputStream(new File(gamesDir(), name))) {
-                    byte[] buf = new byte[65536]; int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                    ok++;
-                } catch (Exception e) { bad++; }
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    if (in == null) throw new IOException("sin flujo");
+                    byte[] buf = new byte[65536]; int n; long total = 0;
+                    byte[] head = new byte[4]; int headLen = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        if (headLen < 4) {
+                            int take = Math.min(4 - headLen, n);
+                            System.arraycopy(buf, 0, head, headLen, take); headLen += take;
+                        }
+                        total += n;
+                        if (total > MAX_ROM_BYTES) throw new IOException("demasiado grande");
+                        out.write(buf, 0, n);
+                    }
+                    out.flush(); out.getFD().sync();
+                    if (total <= 0 || !isN64Header(head)) throw new IOException("no es N64");
+                    done = tmp.renameTo(target);
+                } catch (Exception e) {
+                    done = false;
+                } finally {
+                    if (!done) tmp.delete();
+                }
+                if (done) ok++; else bad++;
             }
             final int okF = ok, badF = bad;
             runOnUiThread(() -> {
-                Toast.makeText(this, "Importados: " + okF + (badF > 0 ? " · rechazados: " + badF + " (solo .z64/.n64/.v64)" : ""), Toast.LENGTH_LONG).show();
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(this, "Importados: " + okF + (badF > 0
+                    ? " · rechazados: " + badF + " (solo .z64/.n64/.v64 válidos, máx. 128 MB)" : ""),
+                    Toast.LENGTH_LONG).show();
                 refresh();
             });
         }).start();
+    }
+    static final long MAX_ROM_BYTES = 128L * 1024 * 1024;
+    // Nunca se sobrescribe un juego ya importado: se crea "nombre (2).z64", etc.
+    File uniqueFile(String name) {
+        File f = new File(gamesDir(), name);
+        if (!f.exists()) return f;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 2; ; i++) {
+            f = new File(gamesDir(), base + " (" + i + ")" + ext);
+            if (!f.exists()) return f;
+        }
+    }
+    // Cabeceras reales N64: .z64 80 37 12 40, .v64 37 80 40 12, .n64 40 12 37 80.
+    static boolean isN64Header(byte[] h) {
+        if (h.length < 4) return false;
+        int a = h[0] & 0xFF, b = h[1] & 0xFF, c = h[2] & 0xFF, d = h[3] & 0xFF;
+        return (a == 0x80 && b == 0x37 && c == 0x12 && d == 0x40)
+            || (a == 0x37 && b == 0x80 && c == 0x40 && d == 0x12)
+            || (a == 0x40 && b == 0x12 && c == 0x37 && d == 0x80);
     }
     String displayName(Uri u) {
         try (Cursor c = getContentResolver().query(u, null, null, null, null)) {
@@ -195,6 +270,10 @@ public class MainActivity extends Activity {
         String s = n.toLowerCase(Locale.ROOT);
         return s.endsWith(".z64") || s.endsWith(".n64") || s.endsWith(".v64") || s.endsWith(".bin");
     }
+    static boolean isImportable(String n) {
+        String s = n.toLowerCase(Locale.ROOT);
+        return s.endsWith(".z64") || s.endsWith(".n64") || s.endsWith(".v64");
+    }
     static String pretty(File f) {
         String n = f.getName();
         int dot = n.lastIndexOf('.');
@@ -204,10 +283,12 @@ public class MainActivity extends Activity {
     void settings() {
         String[] opts = {"320x240 · más ligero", "640x480 · recomendado", "960x720 · más nítido"};
         int cur = prefs.getInt("res", 1);
+        if (cur < 0 || cur > 2) cur = 1;
         new AlertDialog.Builder(this).setTitle("⚙️ Resolución interna")
             .setSingleChoiceItems(opts, cur, (d, w) -> {
                 prefs.edit().putInt("res", w).apply(); d.dismiss();
-                Toast.makeText(this, "Resolución: " + opts[w], Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Resolución: " + opts[w] + " (se aplica al abrir el juego)",
+                    Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("Cerrar", null).show();
     }

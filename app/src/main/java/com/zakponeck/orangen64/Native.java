@@ -5,12 +5,16 @@ public class Native {
     public static native boolean start(Surface surface, String corePath, String romPath,
                                        String systemDir, String saveDir, int resW, int resH);
     public static native void stop();
+    // La Surface puede destruirse y recrearse (inicio/recientes) sin reiniciar el juego.
+    public static native void attachSurface(Surface surface);
+    public static native void detachSurface();
     public static native void setPaused(boolean paused);
     public static native int status(); // 0 cargando, 1 jugando, -1 fallo
     public static native int sampleRate();
     public static native int drainAudio(short[] out);
     public static native void setButton(int id, boolean pressed);
     public static native void setAnalog(int x, int y);
+    public static native void clearInput();
     public static native void reset();
     public static native byte[] serialize();
     public static native boolean unserialize(byte[] data);
