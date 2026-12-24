@@ -7,5 +7,7 @@ con GLideN64, licencia GPL-2.0 o posterior.
 Fuente: https://github.com/libretro/mupen64plus-libretro-nx
 Texto completo: LICENSE-Mupen64Plus.txt
 
+Portadas online opcionales: libretro-thumbnails (solo al tocar la opcion).
+
 Sin juegos ni BIOS incluidos: importa tus propios archivos
 .z64/.n64/.v64. Proyecto sin afiliacion con Nintendo.

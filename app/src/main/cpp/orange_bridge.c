@@ -58,12 +58,15 @@ static struct {
     bool (*unserialize)(const void*, size_t);
     bool (*load_game)(const struct retro_game_info*); void (*unload_game)(void);
     void* (*get_memory_data)(unsigned); size_t (*get_memory_size)(unsigned);
+    void (*cheat_reset)(void); void (*cheat_set)(unsigned, bool, const char*);
 } R;
 
 static volatile int buttons[16];
 static volatile int analog_x = 0, analog_y = 0;
 static char system_dir[1024] = "", save_dir[1024] = "", core_path[1024] = "", rom_path[2048] = "";
 static char res_value[32] = "640x480";
+static int profile = 0; // 0 equilibrado, 1 rendimiento, 2 compatibilidad
+static int frameskip = 0; // presentaciones a saltar (0-2)
 static int res_w = 640, res_h = 480;
 static double sample_rate = 44100, fps_target = 60.0;
 static struct retro_hw_render_callback hw;
@@ -121,11 +124,12 @@ static bool env_cb(unsigned cmd, void* data) {
             else if (!strcmp(k, "mupen64plus-astick-deadzone")) var->value = "0";
             else if (!strcmp(k, "mupen64plus-astick-sensitivity")) var->value = "100";
             else if (!strcmp(k, "mupen64plus-EnableNativeResFactor")) var->value = "0";
-            else if (!strcmp(k, "mupen64plus-bilinearMode")) var->value = "standard";
-            else if (!strcmp(k, "mupen64plus-EnableFBEmulation")) var->value = "True";
-            else if (!strcmp(k, "mupen64plus-EnableCopyColorToRDRAM")) var->value = "Async";
-            else if (!strcmp(k, "mupen64plus-EnableCopyDepthToRDRAM")) var->value = "Software";
-            else if (!strcmp(k, "mupen64plus-EnableHWLighting")) var->value = "0";
+            else if (!strcmp(k, "mupen64plus-BilinearMode") || !strcmp(k, "mupen64plus-bilinearMode")) var->value = profile == 2 ? "3point" : "standard";
+            else if (!strcmp(k, "mupen64plus-EnableFBEmulation")) var->value = profile == 1 ? "False" : "True";
+            else if (!strcmp(k, "mupen64plus-EnableCopyColorToRDRAM")) var->value = profile == 1 ? "Off" : profile == 2 ? "Sync" : "Async";
+            else if (!strcmp(k, "mupen64plus-EnableCopyDepthToRDRAM")) var->value = profile == 1 ? "Off" : "Software";
+            else if (!strcmp(k, "mupen64plus-EnableHWLighting")) var->value = profile == 2 ? "True" : "False";
+            else if (!strcmp(k, "mupen64plus-EnableLODEmulation")) var->value = profile == 1 ? "False" : "True";
             else if (!strcmp(k, "mupen64plus-EnableShadersStorage")) var->value = "True";
             else if (!strcmp(k, "mupen64plus-CacheText")) var->value = "False";
             else if (!strcmp(k, "mupen64plus-EnableTextureCache")) var->value = "True";
@@ -338,6 +342,9 @@ static uint8_t* pending_state = NULL; static size_t pending_state_size = 0;
 static volatile int pending_done = 1, pending_result = 0;
 static uint8_t* captured_state = NULL; static size_t captured_state_size = 0;
 static volatile int capture_request = 0;
+static char* pending_cheats = NULL; // lineas validadas en Java, una por truco
+static int32_t* captured_pixels = NULL; static int captured_w = 0, captured_h = 0;
+static volatile int pixel_request = 0;
 
 #define SYM(name) do { R.name = dlsym(handle, "retro_" #name); if (!R.name) { LOGE("sin simbolo %s", #name); return NULL; } } while (0)
 
@@ -352,6 +359,8 @@ static void* emu_main(void* arg) {
     SYM(init); SYM(deinit); SYM(get_system_av_info); SYM(set_controller_port_device);
     SYM(reset); SYM(run); SYM(serialize_size); SYM(serialize); SYM(unserialize);
     SYM(load_game); SYM(unload_game); SYM(get_memory_data); SYM(get_memory_size);
+    R.cheat_reset = dlsym(handle, "retro_cheat_reset");
+    R.cheat_set = dlsym(handle, "retro_cheat_set");
     R.set_environment(env_cb); R.set_video_refresh(video_cb);
     R.set_audio_sample(audio_cb); R.set_audio_sample_batch(audio_batch_cb);
     R.set_input_poll(poll_cb); R.set_input_state(state_cb);
@@ -397,11 +406,50 @@ static void* emu_main(void* arg) {
             }
         }
         pthread_mutex_unlock(&state_lock);
+        // Trucos GameShark: solo en el hilo del nucleo, codigos ya validados.
+        pthread_mutex_lock(&state_lock);
+        char* cheats = pending_cheats; pending_cheats = NULL;
+        pthread_mutex_unlock(&state_lock);
+        if (cheats) {
+            if (R.cheat_reset && R.cheat_set) {
+                R.cheat_reset();
+                unsigned idx = 0; char* save = NULL;
+                for (char* line = strtok_r(cheats, "\n", &save); line && idx < 20;
+                     line = strtok_r(NULL, "\n", &save))
+                    if (line[0]) R.cheat_set(idx++, true, line);
+                LOGI("trucos aplicados: %u", idx);
+            }
+            free(cheats);
+        }
+        // Captura del FBO (tambien en pausa: queda el ultimo fotograma).
+        if (pixel_request) {
+            pixel_request = 0;
+            int w = res_w, h = res_h;
+            uint8_t* raw = malloc((size_t)w * h * 4);
+            int32_t* px = malloc((size_t)w * h * 4);
+            if (raw && px) {
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, raw);
+                for (int y = 0; y < h; y++) {
+                    const uint8_t* src = raw + (size_t)(h - 1 - y) * w * 4;
+                    for (int x = 0; x < w; x++)
+                        px[y * w + x] = (int32_t)(0xFF000000u | (src[x*4] << 16) | (src[x*4+1] << 8) | src[x*4+2]);
+                }
+                pthread_mutex_lock(&state_lock);
+                free(captured_pixels); captured_pixels = px; captured_w = w; captured_h = h;
+                pthread_mutex_unlock(&state_lock);
+            } else free(px);
+            free(raw);
+        }
         if (emu_paused) { usleep(30000); clock_gettime(CLOCK_MONOTONIC, &next); continue; }
         if (cmd_reset) { cmd_reset = 0; R.reset(); }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         R.run();
-        present();
+        // Frameskip: se salta la presentacion en pantalla de 1-2 de cada
+        // (frameskip+1) fotogramas; la emulacion y el audio siguen completos.
+        static int frame_count = 0;
+        if (frameskip <= 0 || (frame_count++ % (frameskip + 1)) == 0) present();
         // ritmo ~60fps (o el del juego)
         long frame_ns = (long)(1e9 / fps_target);
         next.tv_nsec += frame_ns;
@@ -420,7 +468,7 @@ static void* emu_main(void* arg) {
 
 // ---------- JNI ----------
 JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangen64_Native_start(
-        JNIEnv* env, jclass cls, jobject surf, jstring core, jstring rom, jstring sys, jstring save, jint w, jint h) {
+        JNIEnv* env, jclass cls, jobject surf, jstring core, jstring rom, jstring sys, jstring save, jint w, jint h, jint prof, jint fskip) {
     (void)cls;
     if (emu_running) return JNI_FALSE;
     const char* c = (*env)->GetStringUTFChars(env, core, NULL);
@@ -434,6 +482,8 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangen64_Native_start(
     (*env)->ReleaseStringUTFChars(env, core, c); (*env)->ReleaseStringUTFChars(env, rom, r);
     (*env)->ReleaseStringUTFChars(env, sys, s); (*env)->ReleaseStringUTFChars(env, save, v);
     res_w = w; res_h = h; snprintf(res_value, sizeof(res_value), "%dx%d", w, h);
+    profile = prof < 0 ? 0 : prof > 2 ? 2 : prof;
+    frameskip = fskip < 0 ? 0 : fskip > 2 ? 2 : fskip;
     window = ANativeWindow_fromSurface(env, surf);
     if (!window) return JNI_FALSE;
     memset((void*)buttons, 0, sizeof(buttons)); analog_x = analog_y = 0;
@@ -442,6 +492,8 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangen64_Native_start(
     pthread_mutex_lock(&state_lock);
     free(pending_state); pending_state = NULL; pending_done = 1; pending_result = 0;
     free(captured_state); captured_state = NULL; captured_state_size = 0;
+    free(pending_cheats); pending_cheats = NULL;
+    free(captured_pixels); captured_pixels = NULL; captured_w = captured_h = 0; pixel_request = 0;
     pthread_mutex_unlock(&state_lock);
     pthread_mutex_lock(&window_lock);
     if (pending_window) { ANativeWindow_release(pending_window); pending_window = NULL; }
@@ -464,6 +516,8 @@ JNIEXPORT void JNICALL Java_com_zakponeck_orangen64_Native_stop(JNIEnv* env, jcl
     pthread_mutex_lock(&state_lock);
     free(pending_state); pending_state = NULL; pending_done = 1;
     free(captured_state); captured_state = NULL; captured_state_size = 0;
+    free(pending_cheats); pending_cheats = NULL;
+    free(captured_pixels); captured_pixels = NULL; captured_w = captured_h = 0; pixel_request = 0;
     capture_request = 0; cmd_reset = 0;
     pthread_mutex_unlock(&state_lock);
     memset((void*)buttons, 0, sizeof(buttons)); analog_x = analog_y = 0;
@@ -569,4 +623,50 @@ JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangen64_Native_unserialize(JNIEn
     pending_done = 1;
     pthread_mutex_unlock(&state_lock);
     return JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_zakponeck_orangen64_Native_applyCheats(
+        JNIEnv* env, jclass cls, jstring codes) {
+    (void)cls; if (!emu_loaded || !codes) return JNI_FALSE;
+    const char* c = (*env)->GetStringUTFChars(env, codes, NULL);
+    if (!c) return JNI_FALSE;
+    size_t len = strlen(c);
+    if (len > 8192) { (*env)->ReleaseStringUTFChars(env, codes, c); return JNI_FALSE; }
+    char* copy = malloc(len + 1);
+    if (copy) memcpy(copy, c, len + 1);
+    (*env)->ReleaseStringUTFChars(env, codes, c);
+    if (!copy) return JNI_FALSE;
+    pthread_mutex_lock(&state_lock);
+    free(pending_cheats); pending_cheats = copy;
+    pthread_mutex_unlock(&state_lock);
+    return JNI_TRUE;
+}
+// Devuelve [ancho, alto, pixeles ARGB...] del ultimo fotograma, o NULL.
+JNIEXPORT jintArray JNICALL Java_com_zakponeck_orangen64_Native_capturePixels(JNIEnv* env, jclass cls) {
+    (void)cls; if (!emu_loaded) return NULL;
+    pthread_mutex_lock(&state_lock);
+    free(captured_pixels); captured_pixels = NULL; captured_w = captured_h = 0;
+    pixel_request = 1;
+    pthread_mutex_unlock(&state_lock);
+    for (int i = 0; i < 200 && emu_running; i++) {
+        usleep(10000);
+        pthread_mutex_lock(&state_lock);
+        int done = captured_pixels != NULL;
+        pthread_mutex_unlock(&state_lock);
+        if (done) break;
+        if (i == 199) { pixel_request = 0; return NULL; }
+    }
+    pthread_mutex_lock(&state_lock);
+    jintArray out = NULL;
+    if (captured_pixels && captured_w > 0 && captured_h > 0) {
+        jsize total = 2 + (jsize)captured_w * captured_h;
+        out = (*env)->NewIntArray(env, total);
+        if (out) {
+            jint dims[2] = { captured_w, captured_h };
+            (*env)->SetIntArrayRegion(env, out, 0, 2, dims);
+            (*env)->SetIntArrayRegion(env, out, 2, total - 2, captured_pixels);
+        }
+    }
+    pthread_mutex_unlock(&state_lock);
+    return out;
 }

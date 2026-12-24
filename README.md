@@ -3,13 +3,20 @@
 Emulador de Nintendo 64 para Android, del proyecto Orange de **zakponeck**
 (vargvikernes05@gmail.com).
 
-- Biblioteca Orange con búsqueda, favoritos, recientes y Continuar.
+- Biblioteca Orange con búsqueda, favoritos, recientes, Continuar, colecciones/etiquetas,
+  portadas manuales u online (solo al tocar, libretro-thumbnails), temas y estadísticas/logros locales.
 - Importa tus propios juegos `.z64`, `.n64` o `.v64` (varios a la vez).
 - Stick analógico táctil, cruceta, A/B, botones C amarillos, Z, L, R y START.
   También mando físico Bluetooth/USB (stick, cruceta, A/B, C con X/Y, L/R, Z con gatillos).
 - Menú en partida con **↺ Reiniciar juego** visible y confirmación,
   10 estados guardables y salida.
-- Resolución interna 320x240, 640x480 o 960x720 (Ajustes).
+- Resolución interna 320x240, 640x480 o 960x720 global o por juego, con perfil
+  Equilibrado/Rendimiento/Compatibilidad y frameskip de presentación por juego.
+- Trucos GameShark por juego, captura PNG, grabación GIF/MP4 (10 s), compartir
+  estado/captura, controles movibles y tamaño por juego.
+- Respaldo ZIP o WebDAV (tu servidor) de estados, partidas, portadas y ajustes (sin ROMs).
+- Comprobación de actualización en GitHub solo al tocarla. Internet solo se usa
+  en esas acciones que tú tocas.
 - Universal arm64/ARM/x86_64/x86, Android 7+ con OpenGL ES 3.
 
 **Sin juegos ni BIOS incluidos.** Cada quien importa sus propios archivos.
@@ -51,3 +58,20 @@ Actions → «Compilar Orange N64» → Run workflow.
   (crea «nombre (2)») y descarta copias incompletas; tope 128 MB.
 - Ritmo de fotogramas sin ráfagas tras tirones; sin permisos de internet ni
   vibración (no se usaban).
+
+## v1.2.0
+
+- Portadas manuales y online al tocar (libretro-thumbnails, Nintendo 64).
+- Trucos GameShark por juego con validación de formato y activar/desactivar.
+- Captura PNG a Pictures/Orange N64; grabación GIF y MP4 de hasta 10 s
+  (GIF a Pictures, MP4 a Movies); compartir estado y captura.
+- Respaldo ZIP exportable/importable y WebDAV (subir/bajar a tu servidor)
+  de estados, partidas guardadas, portadas y ajustes. Sin ROMs; la contraseña
+  WebDAV no viaja dentro del respaldo.
+- Controles movibles por grupo y tamaño ajustable, guardados por juego.
+- Perfil por juego: resolución, Equilibrado/Rendimiento/Compatibilidad
+  (framebuffer y copias a RDRAM del núcleo) y frameskip de presentación.
+- Estadísticas y logros locales, colecciones/etiquetas, 4 temas y
+  comprobación de actualización en GitHub al tocarla.
+- Sin multijugador: el núcleo/puente actual es de un jugador y no se finge
+  un modo que no funciona de verdad.
