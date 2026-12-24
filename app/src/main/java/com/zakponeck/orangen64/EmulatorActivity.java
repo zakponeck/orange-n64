@@ -353,7 +353,12 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
             } else if (action == MotionEvent.ACTION_CANCEL) {
                 pointers.clear();
             } else if (action == MotionEvent.ACTION_MOVE) {
-                return true;
+                int i = e.findPointerIndex(pid);
+                if (i >= 0) {
+                    boolean inside = e.getX(i) >= -dp(14) && e.getY(i) >= -dp(14)
+                        && e.getX(i) <= v.getWidth() + dp(14) && e.getY(i) <= v.getHeight() + dp(14);
+                    if (inside) pointers.add(pid); else pointers.remove(pid);
+                }
             }
             boolean pressed = !pointers.isEmpty();
             Native.setButton(id, pressed);
@@ -390,8 +395,9 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         @Override public boolean onTouchEvent(MotionEvent e) {
             float r = Math.max(1f, cx - dp(34));
             int action = e.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN && activePointer < 0) {
-                activePointer = e.getPointerId(0);
+            if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)
+                    && activePointer < 0) {
+                activePointer = e.getPointerId(e.getActionIndex());
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
                     || action == MotionEvent.ACTION_CANCEL) {
                 int pid = e.getPointerId(e.getActionIndex());

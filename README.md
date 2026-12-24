@@ -59,6 +59,13 @@ Actions → «Compilar Orange N64» → Run workflow.
 - Ritmo de fotogramas sin ráfagas tras tirones; sin permisos de internet ni
   vibración (no se usaban).
 
+## v1.2.1
+- Importar ZIP con ROMs .z64/.n64/.v64 dentro: se extrae solo lo válido
+  (cabecera N64 comprobada), atómico y sin sobrescribir.
+- Botones: deslizar el dedo fuera suelta y volver a entrar pulsa,
+  manteniendo el multitáctil por puntero.
+- El stick analógico también responde si es el segundo dedo en pantalla.
+
 ## v1.2.0
 
 - Portadas manuales y online al tocar (libretro-thumbnails, Nintendo 64).

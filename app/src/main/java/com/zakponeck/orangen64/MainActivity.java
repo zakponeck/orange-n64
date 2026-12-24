@@ -144,7 +144,7 @@ public class MainActivity extends Activity {
         }
         if (games.isEmpty()) {
             TextView empty = tv(filter.equals("todos")
-                ? "Todavía no hay juegos.\n\nToca ➕ Importar y elige tus archivos .z64, .n64 o .v64.\nOrange N64 no incluye juegos: cada quien importa los suyos."
+                ? "Todavía no hay juegos.\n\nToca ➕ Importar y elige tus archivos .z64, .n64, .v64 o un ZIP con ROMs.\nOrange N64 no incluye juegos: cada quien importa los suyos."
                 : "Nada por aquí con este filtro o búsqueda.", 16, MUTED, false);
             empty.setPadding(dp(16), dp(24), dp(16), dp(16));
             listBox.addView(empty);
@@ -380,7 +380,7 @@ public class MainActivity extends Activity {
                         + URLEncoder.encode(name, "UTF-8").replace("+", "%20") + ".png";
                     c = (HttpURLConnection) new URL(url).openConnection();
                     c.setConnectTimeout(8000); c.setReadTimeout(10000);
-                    c.setRequestProperty("User-Agent", "OrangeN64/1.2.0");
+                    c.setRequestProperty("User-Agent", "OrangeN64/1.2.1");
                     if (c.getResponseCode() != 200) continue;
                     if (c.getContentLengthLong() > 8L * 1024 * 1024) continue;
                     try (InputStream in = c.getInputStream()) {
@@ -512,6 +512,10 @@ public class MainActivity extends Activity {
                 if (name == null || !isImportable(name)) { bad++; continue; }
                 name = new File(name).getName().replaceAll("[\\/:*?\"<>|]", "_");
                 if (!isImportable(name)) { bad++; continue; }
+                if (name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                    int n = importZipGames(u); if (n > 0) ok += n; else bad++;
+                    continue;
+                }
                 File target = uniqueFile(name);
                 File tmp = new File(gamesDir(), ".import-" + System.nanoTime() + ".tmp");
                 boolean done = false;
@@ -543,7 +547,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 Toast.makeText(this, "Importados: " + okF + (badF > 0
-                    ? " · rechazados: " + badF + " (solo .z64/.n64/.v64 válidos, máx. 128 MB)" : ""),
+                    ? " · rechazados: " + badF + " (solo .z64/.n64/.v64 válidos o ZIP con ROMs, máx. 128 MB)" : ""),
                     Toast.LENGTH_LONG).show();
                 refresh();
             });
@@ -583,7 +587,41 @@ public class MainActivity extends Activity {
     }
     static boolean isImportable(String n) {
         String s = n.toLowerCase(Locale.ROOT);
-        return s.endsWith(".z64") || s.endsWith(".n64") || s.endsWith(".v64");
+        return s.endsWith(".z64") || s.endsWith(".n64") || s.endsWith(".v64") || s.endsWith(".zip");
+    }
+    // ZIP con ROMs dentro: se extrae solo lo válido, atómico y sin sobrescribir.
+    int importZipGames(Uri u) {
+        int ok = 0;
+        try (InputStream in = getContentResolver().openInputStream(u);
+             ZipInputStream z = new ZipInputStream(in)) {
+            if (in == null) return 0;
+            ZipEntry e; byte[] buf = new byte[65536];
+            while ((e = z.getNextEntry()) != null) {
+                if (e.isDirectory()) continue;
+                String name = new File(e.getName()).getName().replaceAll("[\\/:*?\"<>|]", "_");
+                String low = name.toLowerCase(Locale.ROOT);
+                if (!(low.endsWith(".z64") || low.endsWith(".n64") || low.endsWith(".v64"))) continue;
+                File target = uniqueFile(name);
+                File tmp = new File(gamesDir(), ".import-" + System.nanoTime() + ".tmp");
+                boolean done = false;
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    int n; long total = 0; byte[] head = new byte[4]; int headLen = 0;
+                    while ((n = z.read(buf)) > 0) {
+                        if (headLen < 4) { int take = Math.min(4 - headLen, n);
+                            System.arraycopy(buf, 0, head, headLen, take); headLen += take; }
+                        total += n;
+                        if (total > MAX_ROM_BYTES) throw new IOException("demasiado grande");
+                        out.write(buf, 0, n);
+                    }
+                    out.flush(); out.getFD().sync();
+                    if (total <= 0 || !isN64Header(head)) throw new IOException("no es N64");
+                    done = tmp.renameTo(target);
+                } catch (Exception ex) { done = false; }
+                finally { if (!done) tmp.delete(); }
+                if (done) ok++;
+            }
+        } catch (Exception ignored) {}
+        return ok;
     }
     static String pretty(File f) {
         String n = f.getName();
@@ -832,7 +870,7 @@ public class MainActivity extends Activity {
             try {
                 c = (HttpURLConnection) new URL(urlS).openConnection();
                 c.setConnectTimeout(15000); c.setReadTimeout(60000);
-                c.setRequestProperty("User-Agent", "OrangeN64/1.2.0");
+                c.setRequestProperty("User-Agent", "OrangeN64/1.2.1");
                 if (!user.isEmpty()) {
                     String auth = android.util.Base64.encodeToString(
                         (user + ":" + pass).getBytes("UTF-8"), android.util.Base64.NO_WRAP);
@@ -884,7 +922,7 @@ public class MainActivity extends Activity {
                 c = (HttpURLConnection) new URL(
                     "https://api.github.com/repos/zakponeck/orange-n64/releases/latest").openConnection();
                 c.setConnectTimeout(8000); c.setReadTimeout(10000);
-                c.setRequestProperty("User-Agent", "OrangeN64/1.2.0");
+                c.setRequestProperty("User-Agent", "OrangeN64/1.2.1");
                 c.setRequestProperty("Accept", "application/vnd.github+json");
                 if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
                 String json;
@@ -895,15 +933,15 @@ public class MainActivity extends Activity {
                 String tag = jsonField(json, "tag_name");
                 link = jsonField(json, "html_url");
                 String latest = tag == null ? "" : tag.replaceFirst("^v", "");
-                if (compareVer(latest, "1.2.0") > 0)
-                    msg = "Hay una versión nueva: v" + latest + " (tienes v1.2.0).";
+                if (compareVer(latest, "1.2.1") > 0)
+                    msg = "Hay una versión nueva: v" + latest + " (tienes v1.2.1).";
                 else {
-                    msg = "Ya tienes la última versión comprobada: v1.2.0"
+                    msg = "Ya tienes la última versión comprobada: v1.2.1"
                         + (latest.isEmpty() ? "" : " (GitHub: v" + latest + ")");
                     link = null;
                 }
             } catch (Exception e) {
-                msg = "No se pudo comprobar (sin red o GitHub no respondió). Tienes v1.2.0.";
+                msg = "No se pudo comprobar (sin red o GitHub no respondió). Tienes v1.2.1.";
                 link = null;
             } finally { if (c != null) c.disconnect(); }
             final String m = msg, l = link;
@@ -998,7 +1036,7 @@ public class MainActivity extends Activity {
     }
 
     void credits() {
-        new AlertDialog.Builder(this).setTitle("🍊 Orange N64 v1.2.0")
+        new AlertDialog.Builder(this).setTitle("🍊 Orange N64 v1.2.1")
             .setMessage("Hecho por zakponeck\nvargvikernes05@gmail.com\n\n"
                 + "Núcleo de emulación: Mupen64Plus (versión libretro mupen64plus-next) con GLideN64, "
                 + "licencia GPL-2.0 o posterior. El texto completo va en la app y en el repositorio.\n\n"

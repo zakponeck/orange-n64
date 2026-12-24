@@ -13,6 +13,14 @@ ABIS="${ABIS:-arm64-v8a armeabi-v7a x86_64 x86}"
 echo "Mupen64Plus $(git -C "$WORK/mupen" rev-parse HEAD)"
 cp "$WORK/mupen/LICENSE" app/src/main/assets/LICENSE-Mupen64Plus.txt
 
+# REUSE_LIBS=1: reutiliza libmupen64plus/liborange ya compiladas en .build/apk/lib
+if [ "${REUSE_LIBS:-}" = "1" ]; then
+  for ABI in $ABIS; do
+    [ -f "$WORK/apk/lib/$ABI/libmupen64plus.so" ] && [ -f "$WORK/apk/lib/$ABI/liborange.so" ] || {
+      echo "REUSE_LIBS=1 pero faltan librerías de $ABI en $WORK/apk/lib"; exit 1; }
+  done
+  echo "Reutilizando libmupen64plus/liborange existentes (sin recompilar Mupen64Plus)"
+else
 rm -rf "$WORK/apk"; mkdir -p "$WORK/apk/lib"
 for ABI in $ABIS; do
   echo "=== Mupen64Plus $ABI (GLES3) ==="
@@ -40,6 +48,7 @@ for ABI in $ABIS; do
     "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$so" || true
   done
 done
+fi
 
 # 2) Recursos + Java -> dex
 BT="$ANDROID_HOME/build-tools/35.0.0"; PLATFORM="$ANDROID_HOME/platforms/android-35/android.jar"
