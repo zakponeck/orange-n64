@@ -45,6 +45,13 @@ export ANDROID_NDK_HOME=/ruta/al/ndk-r26
 Compilador para GitHub Actions en `docs/build.yml` (copiar a `.github/workflows/build.yml` en la web de GitHub):
 Actions → «Compilar Orange N64» → Run workflow.
 
+## v1.2.2
+- **📂 Añadir sin copiar (sin duplicar):** al importar eliges sin copiar o copiando. Sin copiar guarda solo una referencia a tu .z64/.n64/.v64 o ZIP (con cabecera N64 validada); al jugar, solo ese juego va a cache temporal y se borra al volver a la biblioteca. Tu archivo original no se toca y quitarlo de la biblioteca no lo borra.
+- **🧹 Liberar espacio** en Ajustes: borra cache temporal (juego sin copiar, capturas para compartir, respaldos temporales) y dice cuánto ocupan los juegos copiados y cuántos van sin copiar. Estados/partidas/portadas no se tocan.
+- **✏️ Ocultar/mostrar botón por botón** en partida (☰): stick, cruceta, A/B, C, L/Z/R y START, guardado por juego, con Mostrar todos; el ☰ Menú nunca se oculta. ↺ Reiniciar juego sigue visible en el menú con confirmación.
+- **Pulido:** insets de barras del sistema, barra lateral con scroll en horizontal, puerta anti doble toque al jugar/importar, atrás termina la edición de controles en vez de dejarte dentro, captura sin estirar el aspecto y sin entradas vacías en galería si falla, diálogos naranja oscuro.
+- Sin multijugador fingido: sigue siendo de un jugador (Mupen64Plus/GLideN64). Misma firma: instala encima. Compilado no es probado: falta prueba en el realme C75 (sin copiar desde SD, ocultar botones, Liberar espacio).
+
 ## v1.1.0
 
 - Ir a inicio/recientes ya no reinicia el juego: la ventana se desacopla y se

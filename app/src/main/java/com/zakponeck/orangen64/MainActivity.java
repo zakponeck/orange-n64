@@ -33,11 +33,57 @@ public class MainActivity extends Activity {
     final List<String[]> sideLabels = new ArrayList<>();
     final Map<String, Bitmap> coverCache = new HashMap<>();
     File pendingCoverGame;
-    static final int REQ_GAMES = 7, REQ_COVER = 8, REQ_EXPORT = 9, REQ_IMPORT = 10;
+    static final int REQ_GAMES = 7, REQ_COVER = 8, REQ_EXPORT = 9, REQ_IMPORT = 10, REQ_REF = 11;
+    long lastActionMs = 0;
+    boolean gate() { long now = System.currentTimeMillis(); if (now - lastActionMs < 700) return false; lastActionMs = now; return true; }
 
     File gamesDir() { File d = new File(getFilesDir(), "games"); d.mkdirs(); return d; }
     File coversDir() { File d = new File(getFilesDir(), "covers"); d.mkdirs(); return d; }
     File coverFile(File f) { return new File(coversDir(), f.getName() + ".png"); }
+    // Juegos sin copiar: la biblioteca guarda solo nombre + permiso SAF (y
+    // entrada si es ZIP). Al jugar se copia/extrae SOLO ese juego a cache
+    // temporal y se borra al volver; nunca queda duplicado en datos.
+    Map<String, String[]> refMap() {
+        Map<String, String[]> out = new LinkedHashMap<>();
+        for (String rec : prefs.getStringSet("ext_games", new HashSet<>())) {
+            String[] parts = rec.split("\n", 3);
+            if (parts.length >= 2) out.put(parts[0], new String[]{parts[1], parts.length > 2 ? parts[2] : "0"});
+        }
+        return out;
+    }
+    boolean isRef(File f) { return refMap().containsKey(f.getName()) && !new File(gamesDir(), f.getName()).exists(); }
+    long refSize(File f) { String[] r = refMap().get(f.getName()); try { return r == null ? 0 : Long.parseLong(r[1]); } catch (Exception e) { return 0; } }
+    boolean refIsZip(File f) { String[] r = refMap().get(f.getName()); return r != null && r[0].contains("|ZIP|"); }
+    void saveRef(String name, String uri, long size) {
+        Set<String> set = new HashSet<>(prefs.getStringSet("ext_games", new HashSet<>()));
+        set.removeIf(r -> r.split("\n", 3).length > 1 && r.split("\n", 3)[1].equals(uri));
+        set.add(name.replace("\n", " ") + "\n" + uri + "\n" + size);
+        prefs.edit().putStringSet("ext_games", set).apply();
+    }
+    void removeRef(File f) {
+        Set<String> set = new HashSet<>(prefs.getStringSet("ext_games", new HashSet<>()));
+        set.removeIf(r -> r.split("\n", 3)[0].equals(f.getName()));
+        prefs.edit().putStringSet("ext_games", set).apply();
+    }
+    List<File> allGameFiles() {
+        List<File> out = new ArrayList<>();
+        File[] files = gamesDir().listFiles();
+        if (files != null) for (File f : files) if (isRom(f.getName())) out.add(f);
+        for (String name : refMap().keySet())
+            if (isRom(name) && !new File(gamesDir(), name).exists()) out.add(new File(name));
+        return out;
+    }
+    static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) { File[] fs = f.listFiles(); if (fs != null) for (File c : fs) deleteTree(c); }
+        f.delete();
+    }
+    static long dirSize(File f) {
+        if (f == null || !f.exists()) return 0;
+        if (f.isFile()) return f.length();
+        long t = 0; File[] fs = f.listFiles(); if (fs != null) for (File c : fs) t += dirSize(c);
+        return t;
+    }
 
     void applyTheme() {
         int t = prefs.getInt("theme", 0);
@@ -54,7 +100,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.HORIZONTAL);
         root.setBackgroundColor(DARK);
-        root.addView(sidebar());
+        ScrollView sideScroll = new ScrollView(this); sideScroll.addView(sidebar()); root.addView(sideScroll);
         LinearLayout main = new LinearLayout(this);
         main.setOrientation(LinearLayout.VERTICAL);
         main.setPadding(dp(18), dp(16), dp(18), dp(16));
@@ -75,10 +121,11 @@ public class MainActivity extends Activity {
         main.addView(search, lp(-1, -2, 0, 14, 0, 12));
         main.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         root.addView(main, new LinearLayout.LayoutParams(0, -1, 1f));
+        root.setOnApplyWindowInsetsListener((v, in) -> { v.setPadding(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom()); return in; });
         setContentView(root);
         refresh();
     }
-    @Override protected void onResume() { super.onResume(); if (listBox != null) refresh(); }
+    @Override protected void onResume() { super.onResume(); deleteTree(new File(getCacheDir(), "refgame")); if (listBox != null) refresh(); }
 
     View sidebar() {
         LinearLayout bar = new LinearLayout(this);
@@ -121,9 +168,7 @@ public class MainActivity extends Activity {
     void refresh() {
         if (listBox == null) return;
         listBox.removeAllViews();
-        File[] files = gamesDir().listFiles();
-        List<File> games = new ArrayList<>();
-        if (files != null) for (File f : files) if (isRom(f.getName())) games.add(f);
+        List<File> games = allGameFiles();
         String q = search == null ? "" : search.getText().toString().toLowerCase(Locale.ROOT).trim();
         Set<String> favs = prefs.getStringSet("favs", new HashSet<>());
         games.removeIf(f -> !q.isEmpty()
@@ -141,10 +186,11 @@ public class MainActivity extends Activity {
         if (last != null && filter.equals("todos") && q.isEmpty()) {
             File lf = new File(gamesDir(), last);
             if (lf.exists()) listBox.addView(card(lf, true));
+            else if (refMap().containsKey(last)) listBox.addView(card(new File(last), true));
         }
         if (games.isEmpty()) {
             TextView empty = tv(filter.equals("todos")
-                ? "Todavía no hay juegos.\n\nToca ➕ Importar y elige tus archivos .z64, .n64, .v64 o un ZIP con ROMs.\nOrange N64 no incluye juegos: cada quien importa los suyos."
+                ? "Todavía no hay juegos.\n\nToca ➕ Importar: 📂 Sin copiar guarda solo una referencia a tu .z64/.n64/.v64 o ZIP (no duplica), o importa copiando.\nOrange N64 no incluye juegos ni BIOS: cada quien importa los suyos."
                 : "Nada por aquí con este filtro o búsqueda.", 16, MUTED, false);
             empty.setPadding(dp(16), dp(24), dp(16), dp(16));
             listBox.addView(empty);
@@ -189,9 +235,11 @@ public class MainActivity extends Activity {
         }
         LinearLayout texts = new LinearLayout(this); texts.setOrientation(LinearLayout.VERTICAL);
         texts.addView(tv((cont ? "Continuar · " : "") + pretty(f), 18, TEXT, true));
-        StringBuilder sub = new StringBuilder(String.format(Locale.US, "%.1f MB · %s",
-            f.length() / 1048576.0,
-            f.getName().substring(f.getName().lastIndexOf('.') + 1).toUpperCase(Locale.ROOT)));
+        boolean ref = isRef(f);
+        StringBuilder sub = new StringBuilder(String.format(Locale.US, "%.1f MB · %s%s",
+            (ref ? refSize(f) : f.length()) / 1048576.0,
+            f.getName().substring(f.getName().lastIndexOf('.') + 1).toUpperCase(Locale.ROOT),
+            ref ? (refIsZip(f) ? " · 📦 ZIP sin duplicar" : " · 📂 sin copiar") : ""));
         if (!colOf(f).isEmpty()) sub.append(" · 🏷️ ").append(colOf(f));
         if (!tagsOf(f).isEmpty()) sub.append(" · #").append(tagsOf(f).replace(",", " #"));
         long secs = prefs.getLong("secs_" + f.getName(), 0);
@@ -237,10 +285,13 @@ public class MainActivity extends Activity {
             }).show();
     }
     void confirmDelete(File f) {
-        new AlertDialog.Builder(this).setTitle("¿Eliminar?")
-            .setMessage("Se borra la copia importada de " + pretty(f) + ". Tus estados se conservan.")
-            .setPositiveButton("Eliminar", (d2, w2) -> {
-                boolean gone = f.delete();
+        boolean ref = isRef(f);
+        new AlertDialog.Builder(this).setTitle(ref ? "¿Quitar de la biblioteca?" : "¿Eliminar?")
+            .setMessage(ref ? "Solo se quita la referencia sin copiar de " + pretty(f) + ": tu archivo original NO se borra. Tus estados se conservan."
+                : "Se borra la copia importada de " + pretty(f) + ". Tus estados se conservan.")
+            .setPositiveButton(ref ? "Quitar" : "Eliminar", (d2, w2) -> {
+                boolean gone;
+                if (ref) { removeRef(f); gone = true; } else gone = f.delete();
                 if (gone) {
                     coverFile(f).delete(); coverCache.clear();
                     SharedPreferences.Editor e = prefs.edit();
@@ -317,8 +368,7 @@ public class MainActivity extends Activity {
     }
     void collections() {
         TreeMap<String, Integer> cols = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-        File[] files = gamesDir().listFiles();
-        if (files != null) for (File f : files) if (isRom(f.getName()) && !colOf(f).isEmpty())
+        for (File f : allGameFiles()) if (!colOf(f).isEmpty())
             cols.merge(colOf(f), 1, Integer::sum);
         List<String> items = new ArrayList<>();
         items.add("🎮 Todas");
@@ -380,7 +430,7 @@ public class MainActivity extends Activity {
                         + URLEncoder.encode(name, "UTF-8").replace("+", "%20") + ".png";
                     c = (HttpURLConnection) new URL(url).openConnection();
                     c.setConnectTimeout(8000); c.setReadTimeout(10000);
-                    c.setRequestProperty("User-Agent", "OrangeN64/1.2.1");
+                    c.setRequestProperty("User-Agent", "OrangeN64/1.2.2");
                     if (c.getResponseCode() != 200) continue;
                     if (c.getContentLengthLong() > 8L * 1024 * 1024) continue;
                     try (InputStream in = c.getInputStream()) {
@@ -414,22 +464,158 @@ public class MainActivity extends Activity {
     }
 
     void play(File f) {
+        if (!gate()) return;
         prefs.edit().putString("last", f.getName())
             .putLong("played_" + f.getName(), System.currentTimeMillis())
             .putInt("plays_" + f.getName(), prefs.getInt("plays_" + f.getName(), 0) + 1)
             .apply();
+        if (isRef(f)) { playRef(f); return; }
         Intent i = new Intent(this, EmulatorActivity.class);
         i.putExtra("rom", f.getAbsolutePath());
         i.putExtra("name", pretty(f));
         startActivity(i);
     }
+    // Sin copiar: el nucleo necesita una ruta real, asi que SOLO ese juego
+    // va a cache temporal mientras juegas y se borra al volver a la
+    // biblioteca (o con Liberar espacio). Tu original no se toca.
+    void playRef(File f) {
+        String[] r = refMap().get(f.getName());
+        if (r == null) { Toast.makeText(this, "Referencia perdida: vuelve a añadirlo sin copiar", Toast.LENGTH_LONG).show(); return; }
+        Toast.makeText(this, "📂 Abriendo sin copiar…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            File dir = new File(getCacheDir(), "refgame"); deleteTree(dir); dir.mkdirs();
+            File tmp = new File(dir, f.getName());
+            boolean ok = false; String err = "";
+            try {
+                String uriS = r[0]; String entry = null;
+                int cut = uriS.indexOf("|ZIP|");
+                if (cut >= 0) { entry = uriS.substring(cut + 5); uriS = uriS.substring(0, cut); }
+                try (InputStream raw = getContentResolver().openInputStream(Uri.parse(uriS))) {
+                    if (raw == null) throw new IOException("sin flujo");
+                    InputStream in = raw;
+                    if (entry != null) {
+                        ZipInputStream z = new ZipInputStream(raw); ZipEntry e; boolean found = false;
+                        while ((e = z.getNextEntry()) != null) if (e.getName().equals(entry)) { found = true; break; }
+                        if (!found) throw new IOException("no esta en el ZIP");
+                        in = z;
+                    }
+                    try (FileOutputStream out = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[65536]; int n; long total = 0;
+                        byte[] head = new byte[4]; int headLen = 0;
+                        while ((n = in.read(buf)) > 0) {
+                            if (headLen < 4) { int take = Math.min(4 - headLen, n);
+                                System.arraycopy(buf, 0, head, headLen, take); headLen += take; }
+                            total += n;
+                            if (total > MAX_ROM_BYTES) throw new IOException("demasiado grande");
+                            out.write(buf, 0, n);
+                        }
+                        out.flush(); out.getFD().sync();
+                        if (total <= 0 || !isN64Header(head)) throw new IOException("no es N64");
+                    }
+                }
+                ok = true;
+            } catch (Exception e) { err = String.valueOf(e.getMessage()); deleteTree(dir); }
+            final boolean okF = ok; final String errF = err;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!okF) { Toast.makeText(this, "No se pudo abrir sin copiar (" + errF + "). ¿Sigue el archivo en su sitio?", Toast.LENGTH_LONG).show(); return; }
+                Intent i = new Intent(this, EmulatorActivity.class);
+                i.putExtra("rom", tmp.getAbsolutePath());
+                i.putExtra("name", pretty(f));
+                startActivity(i);
+            });
+        }).start();
+    }
 
     // ---------- importar juegos ----------
     void pickGames() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.setType("*/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        startActivityForResult(i, REQ_GAMES);
+        if (!gate()) return;
+        new AlertDialog.Builder(this).setTitle("➕ Importar juegos")
+            .setMessage("📂 Sin copiar (recomendado): la biblioteca guarda solo una referencia a tu archivo o ZIP y no duplica espacio; al jugar, solo ese juego va a cache temporal y se borra al salir.\n\n📥 Copiando: el juego se copia dentro de Orange (pesa doble).")
+            .setItems(new String[]{"📂 Añadir sin copiar (archivo o ZIP)", "📥 Importar copiando"}, (d, w) -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.setType("*/*"); i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                if (w == 0) {
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    startActivityForResult(i, REQ_REF);
+                } else startActivityForResult(i, REQ_GAMES);
+            }).show();
+    }
+    String uniqueRefName(String name) {
+        Set<String> used = new HashSet<>(refMap().keySet());
+        File[] fs = gamesDir().listFiles();
+        if (fs != null) for (File f : fs) used.add(f.getName());
+        if (!used.contains(name)) return name;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 2; ; i++) {
+            String cand = base + " (" + i + ")" + ext;
+            if (!used.contains(cand)) return cand;
+        }
+    }
+    int registerRef(Uri u) {
+        String name = displayName(u);
+        if (name == null || !isImportable(name)) return 0;
+        name = new File(name).getName().replaceAll("[\\/:*?\"<>|]", "_");
+        try { getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+        if (name.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            int ok = 0;
+            try (InputStream in = getContentResolver().openInputStream(u);
+                 ZipInputStream z = new ZipInputStream(in)) {
+                if (in == null) return 0;
+                ZipEntry e; byte[] buf = new byte[65536];
+                while ((e = z.getNextEntry()) != null) {
+                    if (e.isDirectory()) continue;
+                    String base = new File(e.getName()).getName().replaceAll("[\\/:*?\"<>|]", "_");
+                    String low = base.toLowerCase(Locale.ROOT);
+                    if (!(low.endsWith(".z64") || low.endsWith(".n64") || low.endsWith(".v64"))) continue;
+                    long total = 0; byte[] head = new byte[4]; int headLen = 0; int n;
+                    while ((n = z.read(buf)) > 0) {
+                        if (headLen < 4) { int take = Math.min(4 - headLen, n);
+                            System.arraycopy(buf, 0, head, headLen, take); headLen += take; }
+                        total += n; if (total > MAX_ROM_BYTES) break;
+                    }
+                    if (total <= 0 || total > MAX_ROM_BYTES || !isN64Header(head)) continue;
+                    saveRef(uniqueRefName(base), u.toString() + "|ZIP|" + e.getName(), total);
+                    ok++;
+                }
+            } catch (Exception ignored) {}
+            return ok;
+        }
+        try (InputStream in = getContentResolver().openInputStream(u)) {
+            if (in == null) return 0;
+            byte[] head = new byte[4]; int got = 0, n;
+            while (got < 4 && (n = in.read(head, got, 4 - got)) > 0) got += n;
+            if (got < 4 || !isN64Header(head)) return 0;
+        } catch (Exception e) { return 0; }
+        long size = 0;
+        try (Cursor c = getContentResolver().query(u, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.SIZE);
+                if (i >= 0 && !c.isNull(i)) size = c.getLong(i);
+            }
+        } catch (Exception ignored) {}
+        saveRef(uniqueRefName(name), u.toString(), size);
+        return 1;
+    }
+    void liberarEspacio() {
+        new Thread(() -> {
+            long antes = dirSize(getCacheDir());
+            File[] fs = getCacheDir().listFiles();
+            if (fs != null) for (File f : fs) deleteTree(f);
+            long copied = dirSize(gamesDir());
+            int refs = refMap().size();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                new AlertDialog.Builder(this).setTitle("🧹 Liberar espacio")
+                    .setMessage(String.format(Locale.US,
+                        "Cache temporal borrada: %.1f MB (juego sin copiar en curso, capturas para compartir y respaldos temporales; tus capturas de la galería se conservan).\n\nJuegos importados copiando (datos): %.1f MB.\nJuegos sin copiar (referencia, no duplican): %d.\n\nEstados, partidas y portadas no se tocan. Si un juego copiado pesa mucho, elimínalo de la biblioteca y vuelve a añadirlo sin copiar.",
+                        antes / 1048576.0, copied / 1048576.0, refs))
+                    .setPositiveButton("Entendido", null).show();
+            });
+        }).start();
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -496,6 +682,25 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, okF ? "♻️ Respaldo restaurado: " + msgF
                         : "No se pudo restaurar (" + msgF + ")", Toast.LENGTH_LONG).show();
                     if (okF) { coverCache.clear(); applyTheme(); recreate(); }
+                });
+            }).start();
+            return;
+        }
+        if (req == REQ_REF) {
+            List<Uri> refUris = new ArrayList<>();
+            if (data.getClipData() != null)
+                for (int i = 0; i < data.getClipData().getItemCount(); i++) refUris.add(data.getClipData().getItemAt(i).getUri());
+            else if (data.getData() != null) refUris.add(data.getData());
+            new Thread(() -> {
+                int ok = 0, bad = 0;
+                for (Uri u : refUris) { int n = registerRef(u); if (n > 0) ok += n; else bad++; }
+                final int okF = ok, badF = bad;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, "📂 Añadidos sin copiar: " + okF + (badF > 0
+                        ? " · rechazados: " + badF + " (solo .z64/.n64/.v64 válidos o ZIP con ROMs)" : ""),
+                        Toast.LENGTH_LONG).show();
+                    refresh();
                 });
             }).start();
             return;
@@ -647,7 +852,8 @@ public class MainActivity extends Activity {
     void settings() {
         String[] items = {"🖥 Resolución interna global", "🎨 Tema",
             "💾 Exportar respaldo ZIP", "♻️ Importar respaldo ZIP",
-            "☁️ Respaldo WebDAV (tu servidor)", "🔄 Buscar actualización"};
+            "☁️ Respaldo WebDAV (tu servidor)", "📂 Añadir sin copiar (sin duplicar)",
+            "🧹 Liberar espacio", "🔄 Buscar actualización"};
         new AlertDialog.Builder(this).setTitle("⚙️ Ajustes")
             .setItems(items, (d, w) -> {
                 if (w == 0) globalRes();
@@ -664,6 +870,8 @@ public class MainActivity extends Activity {
                     i.addCategory(Intent.CATEGORY_OPENABLE);
                     startActivityForResult(i, REQ_IMPORT);
                 } else if (w == 4) webdavDialog();
+                else if (w == 5) pickGames();
+                else if (w == 6) liberarEspacio();
                 else checkUpdate();
             }).show();
     }
@@ -870,7 +1078,7 @@ public class MainActivity extends Activity {
             try {
                 c = (HttpURLConnection) new URL(urlS).openConnection();
                 c.setConnectTimeout(15000); c.setReadTimeout(60000);
-                c.setRequestProperty("User-Agent", "OrangeN64/1.2.1");
+                c.setRequestProperty("User-Agent", "OrangeN64/1.2.2");
                 if (!user.isEmpty()) {
                     String auth = android.util.Base64.encodeToString(
                         (user + ":" + pass).getBytes("UTF-8"), android.util.Base64.NO_WRAP);
@@ -922,7 +1130,7 @@ public class MainActivity extends Activity {
                 c = (HttpURLConnection) new URL(
                     "https://api.github.com/repos/zakponeck/orange-n64/releases/latest").openConnection();
                 c.setConnectTimeout(8000); c.setReadTimeout(10000);
-                c.setRequestProperty("User-Agent", "OrangeN64/1.2.1");
+                c.setRequestProperty("User-Agent", "OrangeN64/1.2.2");
                 c.setRequestProperty("Accept", "application/vnd.github+json");
                 if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
                 String json;
@@ -933,15 +1141,15 @@ public class MainActivity extends Activity {
                 String tag = jsonField(json, "tag_name");
                 link = jsonField(json, "html_url");
                 String latest = tag == null ? "" : tag.replaceFirst("^v", "");
-                if (compareVer(latest, "1.2.1") > 0)
-                    msg = "Hay una versión nueva: v" + latest + " (tienes v1.2.1).";
+                if (compareVer(latest, "1.2.2") > 0)
+                    msg = "Hay una versión nueva: v" + latest + " (tienes v1.2.2).";
                 else {
-                    msg = "Ya tienes la última versión comprobada: v1.2.1"
+                    msg = "Ya tienes la última versión comprobada: v1.2.2"
                         + (latest.isEmpty() ? "" : " (GitHub: v" + latest + ")");
                     link = null;
                 }
             } catch (Exception e) {
-                msg = "No se pudo comprobar (sin red o GitHub no respondió). Tienes v1.2.1.";
+                msg = "No se pudo comprobar (sin red o GitHub no respondió). Tienes v1.2.2.";
                 link = null;
             } finally { if (c != null) c.disconnect(); }
             final String m = msg, l = link;
@@ -981,11 +1189,10 @@ public class MainActivity extends Activity {
 
     // ---------- estadisticas y logros locales ----------
     void stats() {
-        File[] files = gamesDir().listFiles();
         int games = 0, plays = 0; long secs = 0;
         TreeSet<String> cols = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         File best = null; long bestSecs = 0;
-        if (files != null) for (File f : files) if (isRom(f.getName())) {
+        for (File f : allGameFiles()) {
             games++;
             plays += prefs.getInt("plays_" + f.getName(), 0);
             long s = prefs.getLong("secs_" + f.getName(), 0);
@@ -1036,12 +1243,13 @@ public class MainActivity extends Activity {
     }
 
     void credits() {
-        new AlertDialog.Builder(this).setTitle("🍊 Orange N64 v1.2.1")
+        new AlertDialog.Builder(this).setTitle("🍊 Orange N64 v1.2.2")
             .setMessage("Hecho por zakponeck\nvargvikernes05@gmail.com\n\n"
                 + "Núcleo de emulación: Mupen64Plus (versión libretro mupen64plus-next) con GLideN64, "
                 + "licencia GPL-2.0 o posterior. El texto completo va en la app y en el repositorio.\n\n"
                 + "Portadas online opcionales: libretro-thumbnails (solo al tocar la opción).\n\n"
                 + "Sin juegos ni BIOS incluidos: importa tus propios archivos .z64/.n64/.v64.\n"
+                + "📂 Sin copiar: referencia a tu archivo/ZIP sin duplicar; 🧹 Liberar espacio en Ajustes. En partida, ☰ → Ocultar/mostrar botón por botón (el ☰ Menú nunca se oculta) y ↺ Reiniciar juego con confirmación.\n"
                 + "Proyecto sin afiliación con Nintendo.")
             .setPositiveButton("Cerrar", null).show();
     }

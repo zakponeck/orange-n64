@@ -14,7 +14,7 @@
         <item name="android:windowBackground">@drawable/dialog_bg</item>
         <item name="android:colorAccent">#FF7A1A</item>
         <item name="android:textColorPrimary">#FFFFFF</item>
-        <item name="android:textColorSecondary">#A59FBC</item>
+        <item name="android:textColorSecondary">#D8C3B0</item>
         <item name="android:listPreferredItemHeight">52dp</item>
         <item name="android:listPreferredItemHeightSmall">48dp</item>
         <item name="android:listPreferredItemHeightLarge">56dp</item>
@@ -25,8 +25,8 @@
     <style name="OrangeTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:alertDialogTheme">@style/OrangeDialog</item>
         <item name="android:colorAccent">#FF7A1A</item>
-        <item name="android:windowBackground">#121118</item>
-        <item name="android:navigationBarColor">#121118</item>
-        <item name="android:statusBarColor">#121118</item>
+        <item name="android:windowBackground">#160B04</item>
+        <item name="android:navigationBarColor">#160B04</item>
+        <item name="android:statusBarColor">#160B04</item>
     </style>
 </resources>

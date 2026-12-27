@@ -32,6 +32,10 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     FrameLayout rootLayout;
     final LinkedHashMap<String, View> controlGroups = new LinkedHashMap<>();
     boolean editingControls = false;
+    View editBar;
+    final LinkedHashMap<String, View> hideViews = new LinkedHashMap<>();
+    final LinkedHashMap<String, String> hideLabels = new LinkedHashMap<>();
+    final Map<String, Integer> hideIds = new HashMap<>();
     float controlScale = 1f;
     // grabacion GIF/MP4
     volatile boolean recording = false;
@@ -59,7 +63,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         romPath = getIntent().getStringExtra("rom");
-        gameName = getIntent().getStringExtra("name");
+        gameName = getIntent().getStringExtra("name"); if (gameName == null) gameName = "Juego";
         prefs = getSharedPreferences("orange-n64", MODE_PRIVATE);
         romFileName = romPath == null ? "" : new File(romPath).getName();
         controlScale = prefs.getFloat("ctrlscale_" + romFileName, 1f);
@@ -77,6 +81,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         status.setGravity(Gravity.CENTER);
         root.addView(status, new FrameLayout.LayoutParams(-1, -1));
         root.addView(controls());
+        applyHidden();
         recLabel = new TextView(this);
         recLabel.setTextColor(0xFFFFFFFF); recLabel.setTextSize(15);
         recLabel.setBackgroundColor(0xAA7A0000); recLabel.setPadding(dp(14), dp(6), dp(14), dp(6));
@@ -269,6 +274,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         sp.gravity = Gravity.BOTTOM | Gravity.LEFT; sp.setMargins(dp(18), 0, 0, dp(28));
         c.addView(stick, sp);
         controlGroups.put("stick", stick);
+        hideViews.put("STICK", stick); hideLabels.put("STICK", "Stick analógico");
         // cruceta encima del stick
         LinearLayout dpad = new LinearLayout(this); dpad.setOrientation(LinearLayout.VERTICAL);
         dpad.setGravity(Gravity.CENTER);
@@ -338,6 +344,10 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         b.setBackground(circle(0x993A1D08));
         b.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
         touchButtons.add(b);
+        hideViews.put(t, b); hideIds.put(t, id);
+        hideLabels.put(t, t.equals("▲") ? "Cruceta ▲" : t.equals("▼") ? "Cruceta ▼"
+            : t.equals("◀") ? "Cruceta ◀" : t.equals("▶") ? "Cruceta ▶"
+            : t.equals("START") ? "START" : "Botón " + t);
         // Multitactil por puntero: el boton sigue pulsado mientras quede algun
         // dedo encima y se suelta al levantar el ultimo (o al cancelar).
         b.setOnTouchListener((v, e) -> {
@@ -427,13 +437,14 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
 
     // ---------- menu ----------
     void menu() {
-        if (menuPaused) return;
+        if (menuPaused || editingControls) return;
         menuPaused = true; applyPause();
         new AlertDialog.Builder(this).setTitle("🍊 " + gameName)
             .setItems(new CharSequence[]{
                 "↺ Reiniciar juego", "💾 Guardar estado", "📂 Cargar estado",
                 "📸 Captura PNG", "🎞 Grabar GIF (10 s)", "🎬 Grabar MP4 (10 s)",
                 "✨ Trucos GameShark", "🎛 Mover/tamaño de controles",
+                "✏️ Ocultar/mostrar botón por botón",
                 "📤 Compartir estado", "📤 Compartir captura",
                 "▶ Seguir jugando", "🚪 Salir"}, (d, w) -> {
                 if (recording && (w == 4 || w == 5)) { stopRecording(); return; }
@@ -446,12 +457,71 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                     case 5: startRecording("mp4"); break;
                     case 6: showCheats(); break;
                     case 7: editControls(); break;
-                    case 8: stateSlots(2); break;
-                    case 9: capturePng(true); break;
-                    case 10: menuPaused = false; applyPause(); break;
+                    case 8: hideDialog(); break;
+                    case 9: stateSlots(2); break;
+                    case 10: capturePng(true); break;
+                    case 11: menuPaused = false; applyPause(); break;
                     default: finish();
                 }
             })
+            .setOnCancelListener(d -> { menuPaused = false; applyPause(); })
+            .show();
+    }
+    Set<String> hiddenSet() {
+        Set<String> out = new LinkedHashSet<>();
+        String v = prefs.getString("hidden_" + romFileName, "");
+        if (v != null && !v.isEmpty()) for (String k : v.split(",")) if (!k.isEmpty()) out.add(k);
+        return out;
+    }
+    void applyHidden() {
+        Set<String> h = hiddenSet();
+        for (Map.Entry<String, View> e : hideViews.entrySet()) {
+            boolean hid = h.contains(e.getKey());
+            e.getValue().setVisibility(hid ? View.INVISIBLE : View.VISIBLE);
+            e.getValue().setEnabled(!hid);
+            if (hid) {
+                Integer id = hideIds.get(e.getKey());
+                if (id != null && started) Native.setButton(id, false);
+                if (e.getValue() instanceof Button) { e.getValue().setTag(null); e.getValue().setAlpha(1f); }
+            }
+        }
+        if (h.contains("STICK") && stick != null) { stick.resetKnob(); if (started) Native.setAnalog(0, 0); }
+    }
+    void hideDialog() {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+        TextView note = new TextView(this); note.setTextSize(13);
+        note.setText("Toca para ocultar o mostrar cada botón. El oculto no se dibuja ni recibe toques y al mostrarlo vuelve a su sitio y tamaño exactos. Se guarda para este juego. El botón ☰ Menú nunca se oculta.");
+        note.setPadding(0, dp(4), 0, dp(10)); box.addView(note);
+        final Map<String, Button> toggles = new LinkedHashMap<>();
+        Button showAll = new Button(this); showAll.setText("👁 Mostrar todos"); showAll.setAllCaps(false);
+        showAll.setOnClickListener(v -> {
+            prefs.edit().putString("hidden_" + romFileName, "").apply(); applyHidden();
+            for (Button tb : toggles.values()) tb.setText("👁 Visible");
+        });
+        box.addView(showAll, new LinearLayout.LayoutParams(-1, dp(48)));
+        for (Map.Entry<String, String> e : hideLabels.entrySet()) {
+            final String key = e.getKey();
+            LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(0, dp(3), 0, dp(3));
+            TextView lab = new TextView(this); lab.setText(e.getValue()); lab.setTextSize(16);
+            row.addView(lab, new LinearLayout.LayoutParams(0, -2, 1));
+            Button tb = new Button(this); tb.setAllCaps(false);
+            tb.setText(hiddenSet().contains(key) ? "🚫 Oculto" : "👁 Visible");
+            tb.setOnClickListener(v -> {
+                Set<String> h = hiddenSet();
+                if (h.contains(key)) h.remove(key); else h.add(key);
+                prefs.edit().putString("hidden_" + romFileName, String.join(",", h)).apply();
+                applyHidden();
+                tb.setText(h.contains(key) ? "🚫 Oculto" : "👁 Visible");
+            });
+            toggles.put(key, tb);
+            row.addView(tb, new LinearLayout.LayoutParams(dp(128), dp(48)));
+            box.addView(row);
+        }
+        ScrollView scroll = new ScrollView(this); scroll.addView(box);
+        new AlertDialog.Builder(this).setTitle("✏️ Ocultar/mostrar botón por botón").setView(scroll)
+            .setPositiveButton("Listo", (d, w) -> { menuPaused = false; applyPause(); })
             .setOnCancelListener(d -> { menuPaused = false; applyPause(); })
             .show();
     }
@@ -541,7 +611,9 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         if (w <= 0 || h <= 0 || px.length < 2 + w * h) return null;
         Bitmap bmp = Bitmap.createBitmap(px, 2, w, w, h, Bitmap.Config.ARGB_8888);
         if (w > maxW || h > maxH) {
-            Bitmap scaled = Bitmap.createScaledBitmap(bmp, maxW, maxH, true);
+            float r = Math.min((float) maxW / w, (float) maxH / h);
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp,
+                Math.max(1, Math.round(w * r)), Math.max(1, Math.round(h * r)), true);
             if (scaled != bmp) bmp.recycle();
             return scaled;
         }
@@ -565,13 +637,20 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                 v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
                 v.put(MediaStore.MediaColumns.RELATIVE_PATH,
                     (video ? "Movies" : "Pictures") + "/Orange N64");
+                v.put(MediaStore.MediaColumns.IS_PENDING, 1);
                 Uri uri = getContentResolver().insert(
                     video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                           : MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                 if (uri != null) {
+                    boolean wrote = false;
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                        if (out != null) out.write(data);
+                        if (out != null) { out.write(data); wrote = true; }
                     }
+                    if (wrote) {
+                        ContentValues done = new ContentValues();
+                        done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                        getContentResolver().update(uri, done, null, null);
+                    } else getContentResolver().delete(uri, null, null);
                 }
             }
         } catch (Exception ignored) {}
@@ -890,6 +969,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         bar.addView(minus); bar.addView(plus); bar.addView(reset); bar.addView(done);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL; lp.setMargins(0, dp(56), 0, 0);
+        editBar = bar;
         rootLayout.addView(bar, lp);
         Toast.makeText(this, "🎛 Arrastra stick, cruceta, A/B, C, L/Z/R o START/Menú. Se guarda para este juego.",
             Toast.LENGTH_LONG).show();
@@ -914,12 +994,15 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
             e.getValue().setBackgroundColor(0);
             setChildrenClickable(e.getValue(), true);
         }
-        ed.apply();
-        rootLayout.removeView(bar);
+        ed.apply(); applyHidden();
+        rootLayout.removeView(bar); editBar = null;
         editingControls = false;
         menuPaused = false; applyPause();
         Toast.makeText(this, "🎛 Controles guardados para " + gameName, Toast.LENGTH_SHORT).show();
     }
 
-    @Override public void onBackPressed() { menu(); }
+    @Override public void onBackPressed() {
+        if (editingControls && editBar != null) { finishEditControls(editBar); return; }
+        menu();
+    }
 }
