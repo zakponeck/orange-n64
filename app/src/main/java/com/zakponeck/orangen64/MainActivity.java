@@ -31,7 +31,13 @@ public class MainActivity extends Activity {
     SharedPreferences prefs;
     final List<Button> sideButtons = new ArrayList<>();
     final List<String[]> sideLabels = new ArrayList<>();
-    final Map<String, Bitmap> coverCache = new HashMap<>();
+    // Caché de portadas acotada (48): sin límite, cada portada cambiada dejaba
+    // la versión vieja en memoria para siempre.
+    final Map<String, Bitmap> coverCache = new LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> e) { return size() > 48; }
+    };
+    final Handler searchHandler = new Handler(Looper.getMainLooper());
+    final Runnable searchRefresh = this::refresh;
     File pendingCoverGame;
     static final int REQ_GAMES = 7, REQ_COVER = 8, REQ_EXPORT = 9, REQ_IMPORT = 10, REQ_REF = 11;
     long lastActionMs = 0;
@@ -111,7 +117,12 @@ public class MainActivity extends Activity {
         search.setBackground(round(SEARCHBG, 14)); search.setPadding(dp(14), dp(10), dp(14), dp(10));
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int c, int d) {}
-            public void onTextChanged(CharSequence s, int a, int c, int d) { refresh(); }
+            // Con espera: reconstruir toda la lista en cada tecla trababa la
+            // búsqueda con bibliotecas grandes.
+            public void onTextChanged(CharSequence s, int a, int c, int d) {
+                searchHandler.removeCallbacks(searchRefresh);
+                searchHandler.postDelayed(searchRefresh, 220);
+            }
             public void afterTextChanged(Editable s) {}
         });
         ScrollView scroll = new ScrollView(this);
@@ -125,7 +136,20 @@ public class MainActivity extends Activity {
         setContentView(root);
         refresh();
     }
-    @Override protected void onResume() { super.onResume(); deleteTree(new File(getCacheDir(), "refgame")); if (listBox != null) refresh(); }
+    @Override protected void onResume() {
+        super.onResume();
+        // Borrar la copia temporal del juego sin copiar puede pesar decenas
+        // de MB: fuera del hilo principal para no trabar al volver.
+        File tmp = new File(getCacheDir(), "refgame");
+        new Thread(() -> deleteTree(tmp)).start();
+        if (listBox != null) refresh();
+    }
+    @Override protected void onDestroy() { searchHandler.removeCallbacks(searchRefresh); super.onDestroy(); }
+    // Búsqueda sin acentos: "pokemon" encuentra "Pokémon" y al revés.
+    static String fold(String s) {
+        return java.text.Normalizer.normalize(s.toLowerCase(Locale.ROOT), java.text.Normalizer.Form.NFD)
+            .replaceAll("\\p{M}", "");
+    }
 
     View sidebar() {
         LinearLayout bar = new LinearLayout(this);
@@ -169,10 +193,10 @@ public class MainActivity extends Activity {
         if (listBox == null) return;
         listBox.removeAllViews();
         List<File> games = allGameFiles();
-        String q = search == null ? "" : search.getText().toString().toLowerCase(Locale.ROOT).trim();
+        String q = search == null ? "" : fold(search.getText().toString().trim());
         Set<String> favs = prefs.getStringSet("favs", new HashSet<>());
         games.removeIf(f -> !q.isEmpty()
-            && !(pretty(f) + " " + colOf(f) + " " + tagsOf(f)).toLowerCase(Locale.ROOT).contains(q));
+            && !fold(pretty(f) + " " + colOf(f) + " " + tagsOf(f)).contains(q));
         if (filter.equals("fav")) games.removeIf(f -> !favs.contains(f.getName()));
         if (filter.equals("rec")) games.removeIf(f -> prefs.getLong("played_" + f.getName(), 0) == 0);
         if (filter.startsWith("col:")) {
@@ -205,8 +229,15 @@ public class MainActivity extends Activity {
         Bitmap cached = coverCache.get(key);
         if (cached != null) return cached;
         try {
+            // Muestreo según tamaño real: una portada manual de varios MP ya
+            // no se decodifica casi entera para una miniatura de 52dp.
             BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = 2;
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(cf.getAbsolutePath(), o);
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = 1;
+            while (o.outWidth / (o.inSampleSize * 2) >= 160 && o.outHeight / (o.inSampleSize * 2) >= 160)
+                o.inSampleSize *= 2;
             Bitmap b = BitmapFactory.decodeFile(cf.getAbsolutePath(), o);
             if (b != null) coverCache.put(key, b);
             return b;
@@ -430,7 +461,7 @@ public class MainActivity extends Activity {
                         + URLEncoder.encode(name, "UTF-8").replace("+", "%20") + ".png";
                     c = (HttpURLConnection) new URL(url).openConnection();
                     c.setConnectTimeout(8000); c.setReadTimeout(10000);
-                    c.setRequestProperty("User-Agent", "OrangeN64/1.2.2");
+                    c.setRequestProperty("User-Agent", "OrangeN64/1.2.3");
                     if (c.getResponseCode() != 200) continue;
                     if (c.getContentLengthLong() > 8L * 1024 * 1024) continue;
                     try (InputStream in = c.getInputStream()) {
@@ -1078,7 +1109,7 @@ public class MainActivity extends Activity {
             try {
                 c = (HttpURLConnection) new URL(urlS).openConnection();
                 c.setConnectTimeout(15000); c.setReadTimeout(60000);
-                c.setRequestProperty("User-Agent", "OrangeN64/1.2.2");
+                c.setRequestProperty("User-Agent", "OrangeN64/1.2.3");
                 if (!user.isEmpty()) {
                     String auth = android.util.Base64.encodeToString(
                         (user + ":" + pass).getBytes("UTF-8"), android.util.Base64.NO_WRAP);
@@ -1130,7 +1161,7 @@ public class MainActivity extends Activity {
                 c = (HttpURLConnection) new URL(
                     "https://api.github.com/repos/zakponeck/orange-n64/releases/latest").openConnection();
                 c.setConnectTimeout(8000); c.setReadTimeout(10000);
-                c.setRequestProperty("User-Agent", "OrangeN64/1.2.2");
+                c.setRequestProperty("User-Agent", "OrangeN64/1.2.3");
                 c.setRequestProperty("Accept", "application/vnd.github+json");
                 if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
                 String json;
@@ -1141,15 +1172,15 @@ public class MainActivity extends Activity {
                 String tag = jsonField(json, "tag_name");
                 link = jsonField(json, "html_url");
                 String latest = tag == null ? "" : tag.replaceFirst("^v", "");
-                if (compareVer(latest, "1.2.2") > 0)
-                    msg = "Hay una versión nueva: v" + latest + " (tienes v1.2.2).";
+                if (compareVer(latest, "1.2.3") > 0)
+                    msg = "Hay una versión nueva: v" + latest + " (tienes v1.2.3).";
                 else {
-                    msg = "Ya tienes la última versión comprobada: v1.2.2"
+                    msg = "Ya tienes la última versión comprobada: v1.2.3"
                         + (latest.isEmpty() ? "" : " (GitHub: v" + latest + ")");
                     link = null;
                 }
             } catch (Exception e) {
-                msg = "No se pudo comprobar (sin red o GitHub no respondió). Tienes v1.2.2.";
+                msg = "No se pudo comprobar (sin red o GitHub no respondió). Tienes v1.2.3.";
                 link = null;
             } finally { if (c != null) c.disconnect(); }
             final String m = msg, l = link;
@@ -1243,7 +1274,7 @@ public class MainActivity extends Activity {
     }
 
     void credits() {
-        new AlertDialog.Builder(this).setTitle("🍊 Orange N64 v1.2.2")
+        new AlertDialog.Builder(this).setTitle("🍊 Orange N64 v1.2.3")
             .setMessage("Hecho por zakponeck\nvargvikernes05@gmail.com\n\n"
                 + "Núcleo de emulación: Mupen64Plus (versión libretro mupen64plus-next) con GLideN64, "
                 + "licencia GPL-2.0 o posterior. El texto completo va en la app y en el repositorio.\n\n"

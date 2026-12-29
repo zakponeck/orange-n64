@@ -45,6 +45,12 @@ export ANDROID_NDK_HOME=/ruta/al/ndk-r26
 Compilador para GitHub Actions en `docs/build.yml` (copiar a `.github/workflows/build.yml` en la web de GitHub):
 Actions → «Compilar Orange N64» → Run workflow.
 
+## v1.2.3
+- **🔎 Búsqueda más ligera y sin acentos:** espera a que dejes de teclear para reconstruir la lista (bibliotecas grandes ya no se traban tecla a tecla) y «pokemon» encuentra «Pokémon».
+- **🖼 Portadas ligeras:** miniaturas muestreadas según su tamaño real y caché acotada a 48; una portada manual de varios MP ya no se decodifica casi entera.
+- **Pulido:** al volver a la biblioteca, borrar la copia temporal del juego sin copiar ya no traba la pantalla.
+- Misma firma: instala encima. Compilado no es probado: falta prueba en el realme C75.
+
 ## v1.2.2
 - **📂 Añadir sin copiar (sin duplicar):** al importar eliges sin copiar o copiando. Sin copiar guarda solo una referencia a tu .z64/.n64/.v64 o ZIP (con cabecera N64 validada); al jugar, solo ese juego va a cache temporal y se borra al volver a la biblioteca. Tu archivo original no se toca y quitarlo de la biblioteca no lo borra.
 - **🧹 Liberar espacio** en Ajustes: borra cache temporal (juego sin copiar, capturas para compartir, respaldos temporales) y dice cuánto ocupan los juegos copiados y cuántos van sin copiar. Estados/partidas/portadas no se tocan.
